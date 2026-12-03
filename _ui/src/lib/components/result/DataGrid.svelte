@@ -8,6 +8,7 @@
   import { copyText } from '@/lib/helper/clipboard';
   import DataGridHeader from '@/lib/components/result/DataGridHeader.svelte';
   import { display, isJsonType, numericColumns } from '@/lib/components/result/grid';
+  import { formatJson } from '@/lib/components/result/json/jsonTree';
   import JsonEditor from '@/lib/components/editor/JsonEditor.svelte';
   import type { Paint } from '@/lib/helper/rowColors';
 
@@ -18,7 +19,6 @@
     sortColumn = '',
     sortDesc = false,
     onsort,
-    oncell,
     edit,
     editable = false,
     oncontext,
@@ -33,7 +33,6 @@
     sortColumn?: string;
     sortDesc?: boolean;
     onsort?: (column: string) => void;
-    oncell?: (row: number, col: number) => void;
     // Pending edits of a table tab; rows past rows.length are new rows.
     edit?: EditState;
     editable?: boolean;
@@ -187,7 +186,10 @@
   // editor keeps it instead of selecting it.
   // isDefault is set for an empty cell of a new row, which keeps its
   // default unless something is typed.
-  let editing = $state<{ row: number; col: number; value: string; isNull: boolean; isDefault: boolean; typed: boolean } | null>(null);
+  // readonly opens the same box on a cell that cannot be edited, so its text
+  // can be read whole, selected with the mouse and copied; at is where the
+  // double click was, for the caret.
+  let editing = $state<{ row: number; col: number; value: string; isNull: boolean; isDefault: boolean; typed: boolean; readonly?: boolean; at?: { x: number; y: number } } | null>(null);
 
   // Measure initial column widths from the header and the first rows.
   $effect(() => {
@@ -417,12 +419,14 @@
     return editable && edit && !(edit.deleted.has(r) && !isNew(r));
   }
 
-  export function beginEdit(r: number, c: number, initial?: string) {
+  export function beginEdit(r: number, c: number, initial?: string, at?: { x: number; y: number }) {
+    const v = cellValue(r, c);
     if (!canEdit(r)) {
-      oncell?.(r, c);
+      if (initial !== undefined) return;
+      const text = v === null || v === undefined ? '' : display(v);
+      editing = { row: r, col: c, value: isJsonType(columns[c]?.type ?? '') ? (formatJson(text) ?? text) : text, isNull: v === null || v === undefined, isDefault: false, typed: false, readonly: true, at };
       return;
     }
-    const v = cellValue(r, c);
     editing = {
       row: r,
       col: c,
@@ -434,6 +438,7 @@
   }
 
   function commitEdit() {
+    if (editing?.readonly) return cancelEdit();
     if (!editing || !edit) return;
     const { row, col, value, isNull, isDefault } = editing;
     const v = isDefault && value === '' ? undefined : isNull && value === '' ? null : value;
@@ -475,7 +480,14 @@
   function autofocus(node: HTMLInputElement | HTMLTextAreaElement) {
     node.focus();
     if (editing?.typed) node.setSelectionRange(node.value.length, node.value.length);
-    else node.select();
+    else if (editing?.readonly) {
+      // The caret goes where the cell was double clicked, where the browser
+      // can tell; otherwise to the start.
+      const at = editing.at;
+      const p = at ? document.caretPositionFromPoint?.(at.x, at.y) : null;
+      const offset = p && p.offsetNode === node ? p.offset : 0;
+      node.setSelectionRange(offset, offset);
+    } else node.select();
   }
 
   // move selects a cell; r is a row id, as step gives.
@@ -615,14 +627,35 @@
                 dragStart(e, r, c);
               }}
               onmouseenter={() => dragOver(r, c)}
-              ondblclick={(e) => !(e.target as HTMLElement).closest('input, textarea, .cm-editor') && beginEdit(r, c)}
+              ondblclick={(e) => !(e.target as HTMLElement).closest('input, textarea, .cm-editor') && beginEdit(r, c, undefined, { x: e.clientX, y: e.clientY })}
               role="gridcell"
               data-col={c}
               tabindex="-1"
               onkeydown={() => {}}
               title={text.length > 60 ? text.slice(0, 2000) : undefined}
             >
-              {#if editing && editing.row === r && editing.col === c}
+              {#if editing && editing.row === r && editing.col === c && editing.readonly}
+                {#if editing.value.includes('\n') || editing.value.length > 80}
+                  <textarea
+                    class="absolute top-0 left-0 z-20 h-40 w-[max(100%,28rem)] resize rounded-md border border-line bg-bg p-2 font-mono text-xs text-fg shadow-dialog outline-none"
+                    readonly
+                    value={editing.value}
+                    onkeydown={editorKey}
+                    onblur={cancelEdit}
+                    use:autofocus
+                  ></textarea>
+                {:else}
+                  <input
+                    class="absolute inset-0 z-20 border-2 border-line bg-bg px-1.5 font-mono text-xs text-fg outline-none {numeric[c] ? 'text-right' : ''}"
+                    readonly
+                    placeholder={editing.isNull ? 'NULL' : ''}
+                    value={editing.value}
+                    onkeydown={editorKey}
+                    onblur={cancelEdit}
+                    use:autofocus
+                  />
+                {/if}
+              {:else if editing && editing.row === r && editing.col === c}
                 {#if isJsonType(column.type)}
                   <div class="absolute top-0 left-0 z-20 h-48 w-[max(100%,32rem)] resize overflow-hidden rounded-md border border-focus bg-bg shadow-dialog">
                     <JsonEditor bind:value={editing.value} cursor={editing.typed ? 'end' : 'all'} onapply={commitEdit} oncancel={cancelEdit} onblur={commitEdit} />

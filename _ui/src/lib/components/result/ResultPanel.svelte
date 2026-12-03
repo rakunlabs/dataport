@@ -11,7 +11,6 @@
   import PlanView from '@/lib/components/result/PlanView.svelte';
   import TotalCount from '@/lib/components/result/TotalCount.svelte';
   import DataGrid from '@/lib/components/result/DataGrid.svelte';
-  import CellDialog from '@/lib/components/result/CellDialog.svelte';
   import ValuePanel from '@/lib/components/result/ValuePanel.svelte';
   import CalcPanel from '@/lib/components/result/CalcPanel.svelte';
   import RecordView from '@/lib/components/result/RecordView.svelte';
@@ -66,8 +65,6 @@
   export function grid() {
     return gridRef;
   }
-
-  let cell = $state<{ row: number; col: number } | null>(null);
 
   // The cell the value panel shows. JSON cells open the panel by themselves,
   // as DBeaver does; it stays open until closed.
@@ -801,7 +798,6 @@
             {editable}
             {defaults}
             {oncontext}
-            oncell={(row, col) => (valuePanel.open ? (focused = { row, col }) : (cell = { row, col }))}
             onselect={select}
             onrange={(rows, cols) => (range = { rows, cols })}
             {paint}
@@ -905,14 +901,6 @@
   {/if}
 </div>
 
-{#if cell && current?.columns && current.rows}
-  <CellDialog
-    column={current.columns[cell.col].name}
-    type={current.columns[cell.col].type}
-    value={current.rows[cell.row][cell.col]}
-    onclose={() => (cell = null)}
-  />
-{/if}
 
 {#if menu}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
