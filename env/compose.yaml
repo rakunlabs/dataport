@@ -61,7 +61,7 @@ services:
   # They answer on :8081, :8082 and :8083 (admin / change-me-now).
   dataport-1: &replica
     profiles: [cluster]
-    image: alpine:3.22
+    image: alpine:3.24
     command: ["/dataport"]
     volumes:
       - ../bin/dataport-linux:/dataport:ro
