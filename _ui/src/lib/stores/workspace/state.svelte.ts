@@ -43,6 +43,9 @@ export interface Tab {
   view: 'data' | 'structure' | 'ddl';
   // How a result shows its rows: the grid, or one row as columns and values.
   layout?: 'grid' | 'record';
+  // The results are folded down to their tab bar; the editor keeps the
+  // room until they are opened again, at the height they had.
+  resultsMinimized?: boolean;
   // The rows and columns selected in the result, for the assistant.
   gridSelection?: { rows: number[]; cols: number[] };
   // Rows asked for per statement: 0 is the connection's default, -1 all

@@ -2,7 +2,7 @@
   import PendingEdits from '@/lib/components/edit/PendingEdits.svelte';
   import EditPreview from '@/lib/components/edit/EditPreview.svelte';
   import { drag } from '@/lib/helper/drag';
-  import { CircleCheck, CircleX, TriangleAlert, Info, Copy, ChevronRight, Rows3, X, PanelRight, RefreshCw, Square, LoaderCircle, Ban, Plus, Trash2, Undo2, Pencil, KeyRound, Palette, Calculator, TableProperties, Table2, Eraser, Sparkles } from '@lucide/svelte';
+  import { CircleCheck, CircleX, TriangleAlert, Info, Copy, ChevronRight, ChevronDown, ChevronUp, Rows3, X, PanelRight, RefreshCw, Square, LoaderCircle, Ban, Plus, Trash2, Undo2, Pencil, KeyRound, Palette, Calculator, TableProperties, Table2, Eraser, Sparkles } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
   import { formatRows, sqlFormats, type CopyFormat } from '@/lib/helper/copy';
   import { copyText } from '@/lib/helper/clipboard';
@@ -408,6 +408,7 @@
     tab.result = null;
     tab.error = '';
     tab.activeResult = 0;
+    tab.resultsMinimized = false;
   }
 
   function closeResult(i: number) {
@@ -417,6 +418,39 @@
     if (tab.result.results[i]?.pending) void cancelResult(tab.id, i);
     tab.result.results.splice(i, 1);
     if (tab.activeResult > i || tab.activeResult >= tab.result.results.length) tab.activeResult = Math.max(0, tab.activeResult - 1);
+  }
+
+  // closeWhere closes every result the test picks; the active one stays
+  // active, or its nearest kept neighbour on the left takes its place.
+  function closeWhere(drop: (i: number) => boolean) {
+    tabMenu = null;
+    if (!tab.result) return;
+    const all = tab.result.results;
+    const gone = all.filter((_, i) => drop(i));
+    if (!gone.length) return;
+    if (gone.length === all.length) return closeAll();
+    if (!keepEdits(gone)) return;
+    const active = tab.activeResult;
+    let before = 0;
+    for (let i = all.length - 1; i >= 0; i--) {
+      if (!drop(i)) {
+        if (i < active) before++;
+        continue;
+      }
+      if (all[i]?.pending) void cancelResult(tab.id, i);
+      all.splice(i, 1);
+    }
+    tab.activeResult = drop(active) ? Math.max(0, before - 1) : before;
+  }
+
+  let tabMenu = $state<{ x: number; y: number; index: number } | null>(null);
+
+  // Minimizing folds the results down to their tabs; the editor above keeps
+  // its share of the split, so opening them again restores the old height.
+  function toggleMinimized() {
+    tabMenu = null;
+    menu = null;
+    tab.resultsMinimized = !tab.resultsMinimized;
   }
 
   function label(i: number) {
@@ -502,6 +536,7 @@
   function oncontext(e: MouseEvent, row: number, col: number) {
     clearTimeout(copyCloseTimer);
     copyOpen = false;
+    tabMenu = null;
     menu = { x: e.clientX, y: e.clientY, row, col };
     menuPos = { left: e.clientX, top: e.clientY };
   }
@@ -558,15 +593,15 @@
 </script>
 
 <svelte:window
-  onclick={() => (menu = null)}
-  onkeydown={(e) => e.key === 'Escape' && (menu = null)}
+  onclick={() => ((menu = null), (tabMenu = null))}
+  onkeydown={(e) => e.key === 'Escape' && ((menu = null), (tabMenu = null))}
 />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="flex h-full min-h-0 flex-col" onkeydown={onQueryKey}>
   <!-- A query shows its result tabs from the first result, so where a
        second one will go is plain; a table tab has only ever one. -->
-  {#if results.length > 1 || runs > 1 || (tab.kind === 'query' && results.length > 0)}
+  {#if results.length > 1 || runs > 1 || (tab.kind === 'query' && results.length > 0) || tab.resultsMinimized}
     <div class="flex h-[30px] shrink-0 items-stretch gap-px border-b border-line bg-panel px-1">
       <div class="relative flex min-w-0 flex-1">
       <div class="flex min-w-0 flex-1 items-stretch gap-px overflow-x-auto" role="tablist" use:overlayScroll>
@@ -577,9 +612,15 @@
             role="tab"
             tabindex="0"
             aria-selected={active}
-            onclick={() => (tab.activeResult = i)}
-            onkeydown={(e) => e.key === 'Enter' && (tab.activeResult = i)}
+            onclick={() => ((tab.activeResult = i), (tab.resultsMinimized = false))}
+            onkeydown={(e) => e.key === 'Enter' && ((tab.activeResult = i), (tab.resultsMinimized = false))}
             onauxclick={(e) => e.button === 1 && closeResult(i)}
+            oncontextmenu={(e) => {
+              if (tab.kind !== 'query') return;
+              e.preventDefault();
+              menu = null;
+              tabMenu = { x: e.clientX, y: e.clientY, index: i };
+            }}
             title={hint(r)}
           >
             {#if r.pending}<LoaderCircle size={12} class="animate-spin text-accent" />{:else if r.error}<CircleX size={12} class="text-danger" />{:else if r.kind === 'rows'}<Rows3 size={12} class="text-accent" />{:else}<CircleCheck size={12} class="text-ok" />{/if}
@@ -600,13 +641,24 @@
         {/each}
       </div>
       </div>
-      {#if tab.kind === 'query' && results.length > 1}
+      {#if tab.kind === 'query'}
+        <button
+          class="icon-btn my-auto size-6 shrink-0"
+          onclick={toggleMinimized}
+          title={tab.resultsMinimized ? t('result.restore') : t('result.minimize')}
+          aria-label={tab.resultsMinimized ? t('result.restore') : t('result.minimize')}
+          aria-expanded={!tab.resultsMinimized}
+        >
+          {#if tab.resultsMinimized}<ChevronUp size={14} />{:else}<ChevronDown size={14} />{/if}
+        </button>
+      {/if}
+      {#if tab.kind === 'query' && (results.length > 1 || tab.resultsMinimized)}
         <button class="icon-btn my-auto size-6 shrink-0" onclick={closeAll} title={t('result.close')} aria-label={t('result.close')}><X size={14} /></button>
       {/if}
     </div>
   {/if}
 
-  {#if tab.kind === 'query' && (queryEditable || queryNoEdit) && current?.kind === 'rows'}
+  {#if tab.kind === 'query' && (queryEditable || queryNoEdit) && current?.kind === 'rows' && !tab.resultsMinimized}
     <div class="flex h-[30px] shrink-0 items-center gap-1 border-b border-line bg-panel px-2 text-xs">
       {#if queryEditable}
         <span class="flex min-w-0 items-center gap-1.5 text-muted" title={t('edit.queryHint')}>
@@ -639,7 +691,7 @@
     </div>
   {/if}
 
-  <div class="relative min-h-0 flex-1 bg-bg">
+  <div class="relative min-h-0 flex-1 bg-bg {tab.resultsMinimized ? 'hidden' : ''}">
     {#if pending}
       <div class="flex h-full flex-col items-center justify-center gap-4 px-6">
         <RunTimer run={timer(tab.activeResult)} large />
@@ -806,7 +858,7 @@
     {/if}
   </div>
 
-  {#if tab.kind === 'query'}
+  {#if tab.kind === 'query' && !tab.resultsMinimized}
     <div class="flex h-7 shrink-0 items-center gap-3 border-t border-line bg-panel pr-1 pl-3 text-xs text-muted">
       {#if pending}
         <RunTimer run={timer(tab.activeResult)} />
@@ -936,6 +988,20 @@
       <div class="menu-sep"></div>
       <button class="menu-item" onclick={() => ((menu = null), queryDeleteRows())}><Trash2 size={13} /> {t('edit.deleteToggle')}</button>
     {/if}
+  </div>
+{/if}
+
+{#if tabMenu}
+  {@const at = tabMenu.index}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="popover fixed z-50 w-48" style="left:{tabMenu.x}px; top:{tabMenu.y}px" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+    <button class="menu-item" role="menuitem" onclick={() => ((tabMenu = null), closeResult(at))}>{t('result.closeOne')}</button>
+    <button class="menu-item" role="menuitem" disabled={results.length < 2} onclick={() => closeWhere((i) => i !== at)}>{t('result.closeOthers')}</button>
+    <button class="menu-item" role="menuitem" disabled={at >= results.length - 1} onclick={() => closeWhere((i) => i > at)}>{t('result.closeRight')}</button>
+    <button class="menu-item" role="menuitem" disabled={at === 0} onclick={() => closeWhere((i) => i < at)}>{t('result.closeLeft')}</button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" role="menuitem" onclick={toggleMinimized}>{tab.resultsMinimized ? t('result.restore') : t('result.minimize')}</button>
+    <button class="menu-item" role="menuitem" onclick={() => ((tabMenu = null), closeAll())}>{t('result.closeAll')}</button>
   </div>
 {/if}
 

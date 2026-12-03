@@ -492,7 +492,7 @@
     {/if}
   </div>
 
-  <div class="min-h-0 {showResults ? '' : 'flex-1'}" style={showResults ? `height:${split}%` : ''}>
+  <div class="min-h-0 {showResults && !tab.resultsMinimized ? '' : 'flex-1'}" style={showResults && !tab.resultsMinimized ? `height:${split}%` : ''}>
     <SqlEditor
       bind:this={editor}
       stateKey={tab.id}
@@ -512,16 +512,18 @@
   </div>
 
   {#if showResults}
-    <div
-      class="group relative h-px shrink-0 cursor-row-resize bg-line"
-      onpointerdown={startDrag}
-      role="separator"
-      aria-orientation="horizontal"
-    >
-      <span class="absolute inset-x-0 -top-[3px] h-[7px] transition-colors group-hover:bg-accent/40"></span>
-    </div>
+    {#if !tab.resultsMinimized}
+      <div
+        class="group relative h-px shrink-0 cursor-row-resize bg-line"
+        onpointerdown={startDrag}
+        role="separator"
+        aria-orientation="horizontal"
+      >
+        <span class="absolute inset-x-0 -top-[3px] h-[7px] transition-colors group-hover:bg-accent/40"></span>
+      </div>
+    {/if}
 
-    <div class="min-h-0 flex-1">
+    <div class={tab.resultsMinimized ? 'shrink-0 border-t border-line' : 'min-h-0 flex-1'}>
       <ResultPanel {tab} />
     </div>
   {:else}

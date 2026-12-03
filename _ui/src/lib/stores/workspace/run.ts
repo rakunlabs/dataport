@@ -77,6 +77,7 @@ export function setRunElsewhere(fn: typeof runElsewhere) {
 async function execute(t: Tab, sql: string, confirm = false, mode: RunMode = 'replace'): Promise<ResultSet[] | undefined> {
   if (t.running) return;
   t.running = true;
+  t.resultsMinimized = false;
   t.runStartedAt = Date.now();
   t.cancelling = false;
   t.error = '';
@@ -205,6 +206,7 @@ function fail(t: Tab, sql: string, run: number, msg: string, mode: RunMode): Res
 // its edits.
 async function executeBeside(t: Tab, sql: string, at = -1): Promise<ResultSet[] | undefined> {
   t.error = '';
+  t.resultsMinimized = false;
   if (!t.result) t.result = { results: [], duration_ms: 0, committed: false, transactional: false };
   const again = at >= 0 && at < t.result.results.length;
   // A run of its own, even when it reads a result again: a run that
@@ -530,6 +532,7 @@ export async function explain(id: string, sql: string, options: ExplainOptions) 
   if (!text) return;
 
   t.error = '';
+  t.resultsMinimized = false;
   if (!t.result) t.result = { results: [], duration_ms: 0, committed: false, transactional: false };
   const run = ++runSeq;
   const queryId = newId();
