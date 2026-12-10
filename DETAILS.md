@@ -859,8 +859,13 @@ does not allow redistribution; to add it, build your own image on top of
 dataport's as described in
 [dock/images/db](https://github.com/rakunlabs/dock/tree/main/images/db#adding-ingres). Mount SQLite and DuckDB files under `/files`. Releases also
 ship binaries, as dbq does: `dataport` is pure Go and runs anywhere without
-ODBC and DuckDB; `dataport-cgo` (linux/amd64) has them and needs unixODBC
-(`libodbc`) at run time. `make build-cgo` builds it locally and
+ODBC and DuckDB; `dataport-cgo` (linux/amd64) has them. It is built in
+AlmaLinux 8, so it runs on glibc 2.28 and newer (RHEL 8, Debian 10, Ubuntu
+18.10 and later), and its archive ships unixODBC in `lib/` next to the binary,
+so nothing has to be installed: keep `lib/` beside `dataport-cgo`. The ODBC
+drivers themselves still come from the host (`/etc/odbcinst.ini`, or
+`ODBCSYSINI` pointing to another directory). `make build-cgo` builds it
+locally in the same container (needs docker) and
 `make build-container` builds the image. Drivers missing from a build show in
 the picker as unavailable.
 

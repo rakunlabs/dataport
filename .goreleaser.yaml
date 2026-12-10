@@ -27,9 +27,13 @@ builds:
       - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.date={{.Date}}
     flags:
       - -trimpath
-  # cgo build: adds ODBC (needs unixODBC/libodbc at run time) and DuckDB.
+  # cgo build: adds ODBC and DuckDB. Built in AlmaLinux 8 (ci/go-el8.sh) so it
+  # runs on glibc 2.28 and newer. The archive ships unixODBC in lib/, found
+  # through the RPATH; DT_RPATH (not RUNPATH) also covers the libraries
+  # libodbc and the ODBC drivers load.
   - id: dataport-cgo
     binary: dataport-cgo
+    tool: ./ci/go-el8.sh
     env:
       - CGO_ENABLED=1
     goos:
@@ -42,8 +46,12 @@ builds:
       - duckdb
     ldflags:
       - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.date={{.Date}}
+      - -extldflags '-Wl,-rpath,$ORIGIN/lib -Wl,--disable-new-dtags'
     flags:
       - -trimpath
+    hooks:
+      post:
+        - ./ci/odbc-libs.sh {{ .Arch }}
 archives:
   - id: dataport
     ids: [dataport]
@@ -64,6 +72,15 @@ archives:
       {{- title .Os }}_
       {{- if eq .Arch "amd64" }}x86_64
       {{- else }}{{ .Arch }}{{ end }}
+    files:
+      - LICENSE*
+      - README*
+      - src: .cache/odbc/{{ .Arch }}/lib/*
+        dst: lib
+        strip_parent: true
+      - src: .cache/odbc/{{ .Arch }}/licenses/*
+        dst: licenses
+        strip_parent: true
 checksum:
   name_template: '{{ .ProjectName }}-{{ .Version }}-checksums.txt'
 changelog:
@@ -110,7 +127,7 @@ dockers_v2:
     platforms:
       - linux/amd64
     build_args:
-      DB_IMAGE: ghcr.io/rakunlabs/dock/db/multi:v0.2.0
+      DB_IMAGE: ghcr.io/rakunlabs/dock/db/multi:v0.3.0
     labels:
       "io.artifacthub.package.readme-url": "https://raw.githubusercontent.com/rakunlabs/dataport/main/README.md"
       "io.artifacthub.package.maintainers": '[{"name":"Eray Ates","email":"eates23@gmail.com"}]'

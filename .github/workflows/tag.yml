@@ -47,12 +47,8 @@ jobs:
         working-directory: _ui
         run: pnpm build
 
-      # The cgo build links unixODBC and DuckDB.
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends unixodbc-dev
-
+      # The cgo build runs in the AlmaLinux 8 builder (ci/go-el8.sh), which
+      # brings unixODBC and GCC itself, so it needs glibc 2.28 at most.
       - name: Create release
         uses: goreleaser/goreleaser-action@v7
         with:

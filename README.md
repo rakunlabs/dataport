@@ -57,6 +57,46 @@ Open http://localhost:8080 and sign in as `admin`. Add a database under
 Keep `/data` (the SQLite store) and the secret key backed up: the key
 encrypts the stored database passwords.
 
+## Without a container
+
+Every [release](https://github.com/rakunlabs/dataport/releases) ships two
+builds:
+
+| Archive | Databases | Runs on |
+|---|---|---|
+| `dataport_<OS>_<arch>.tar.gz` | all but DuckDB and ODBC | Linux, macOS, Windows (amd64, arm64) |
+| `dataport-cgo_Linux_x86_64.tar.gz` | all, DuckDB and ODBC included | Linux x86_64 with glibc 2.28 or newer (RHEL 8, Debian 10, Ubuntu 18.10 and later) |
+
+The cgo archive brings unixODBC in `lib/`, so nothing has to be installed and
+no root access is needed:
+
+```sh
+tar xzf dataport-cgo_Linux_x86_64.tar.gz
+DATAPORT_DATA_DIR=$HOME/.local/share/dataport \
+DATAPORT_AUTH_ADMIN_PASSWORD=change-me \
+DATAPORT_AUTH_SECRET_KEY=a-long-secret \
+  ./dataport-cgo
+```
+
+Keep `lib/` next to `dataport-cgo` when you move it. `ldd --version` shows the
+host's glibc.
+
+ODBC drivers (DB2, SQL Server and so on) are not in the archive: install them
+on the host and register them in `/etc/odbcinst.ini`. Without root, keep the
+driver and an `odbcinst.ini` in a folder of your own and point to it:
+
+```sh
+ODBCSYSINI=$HOME/odbc ./dataport-cgo
+```
+
+```ini
+# ~/odbc/odbcinst.ini
+[DB2]
+Driver = /home/me/odbc/db2/lib/libdb2o.so
+```
+
+Use the section name in the connection string, as `Driver={DB2};…`.
+
 ## Configuration
 
 Configuration is loaded with [chu](https://github.com/rakunlabs/chu) in this
@@ -124,7 +164,8 @@ make test
 ```
 
 `make build-cluster && make env PROFILE=cluster` runs three replicas on
-:8081–8083.
+:8081–8083. `make build-cgo` builds `bin/dataport-cgo` (DuckDB and ODBC, with
+unixODBC in `bin/lib`) in an AlmaLinux 8 container, so docker is needed.
 
 ## Documentation
 

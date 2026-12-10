@@ -31,8 +31,11 @@ build: build-ui ## Build the binary with goreleaser (snapshot, linux/amd64 by de
 	GOOS=$(GOOS) GOARCH=$(GOARCH) goreleaser build --snapshot --clean --single-target --id $(PROJECT)
 
 .PHONY: build-cgo
-build-cgo: build-ui ## Build bin/dataport-cgo with ODBC and DuckDB (needs cgo and unixODBC headers)
-	CGO_ENABLED=1 go build -trimpath -tags odbc,duckdb -ldflags="-s -w $(LDFLAGS)" -o bin/$(PROJECT)-cgo $(MAIN_PKG)
+build-cgo: build-ui ## Build bin/dataport-cgo with ODBC and DuckDB in AlmaLinux 8 (glibc 2.28+, needs docker); unixODBC goes to bin/lib
+	CGO_ENABLED=1 GOOS=linux GOARCH=$(GOARCH) ./ci/go-el8.sh build -trimpath -tags odbc,duckdb \
+		-ldflags="-s -w $(LDFLAGS) -extldflags '-Wl,-rpath,\$$ORIGIN/lib -Wl,--disable-new-dtags'" -o bin/$(PROJECT)-cgo $(MAIN_PKG)
+	./ci/odbc-libs.sh $(GOARCH)
+	mkdir -p bin/lib && cp .cache/odbc/$(GOARCH)/lib/* bin/lib/
 
 .PHONY: build-container
 build-container: build-cgo ## Build the container image (cgo build) with the test tag
