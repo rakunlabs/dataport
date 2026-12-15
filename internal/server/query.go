@@ -30,6 +30,8 @@ func (s *Server) runQuery(w http.ResponseWriter, r *http.Request) {
 		// committed or rolled back; TxContinue expects it open already.
 		TxID       string `json:"tx_id"`
 		TxContinue bool   `json:"tx_continue"`
+		// ReadOnly refuses writes, for a result read again with more rows.
+		ReadOnly bool `json:"read_only"`
 	}
 
 	if !readJSON(w, r, &req) {
@@ -61,7 +63,7 @@ func (s *Server) runQuery(w http.ResponseWriter, r *http.Request) {
 
 	result, err := s.execute(r.Context(), currentUser(r), g, password, execInput{
 		SQL: req.SQL, QueryID: req.QueryID, Confirm: req.Confirm, Source: "web", Rows: req.MaxRows, TimeoutSec: req.TimeoutSec,
-		TxID: req.TxID, TxContinue: req.TxContinue,
+		TxID: req.TxID, TxContinue: req.TxContinue, ReadOnly: req.ReadOnly,
 	})
 	if err != nil {
 		var confirm *confirmationError

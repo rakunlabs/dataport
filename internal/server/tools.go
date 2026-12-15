@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/rakunlabs/dataport/internal/engine"
 	"github.com/rakunlabs/dataport/internal/store"
@@ -276,6 +277,158 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	if !lw.started {
 		lw.Write(nil) //nolint:errcheck // An empty export still sends its headers.
 	}
+}
+
+// exportTicket is what a query export download carries, sealed, from the
+// check that allowed it: the browser fetches the file with a plain link, so
+// it needs no popup and never sits in the page.
+type exportTicket struct {
+	User       string `json:"u"`
+	Connection string `json:"c"`
+	SQL        string `json:"s"`
+	Format     string `json:"f"`
+	Name       string `json:"n"`
+	Expires    int64  `json:"e"`
+}
+
+// exportTicketTTL is how long a checked export may take to start.
+const exportTicketTTL = 2 * time.Minute
+
+// checkExportQuery checks a query export and returns the ticket to
+// download it with: the grant, one reading statement and a sign-in to the
+// database, so the download does not fail on them.
+func (s *Server) checkExportQuery(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SQL    string `json:"sql"`
+		Format string `json:"format"`
+		Name   string `json:"name"`
+	}
+
+	if !readJSON(w, r, &req) {
+		return
+	}
+
+	switch {
+	case strings.TrimSpace(req.SQL) == "":
+		writeError(w, http.StatusBadRequest, "sql is empty")
+
+		return
+	case len(req.SQL) > maxSQLLength:
+		writeError(w, http.StatusRequestEntityTooLarge, "sql is too long")
+
+		return
+	case req.Format != "csv" && req.Format != "json":
+		writeError(w, http.StatusBadRequest, "format must be csv or json")
+
+		return
+	}
+
+	g, password := s.grant(w, r)
+	if g == nil {
+		return
+	}
+
+	d, err := engine.DriverFor(g.Connection)
+	if err == nil {
+		_, err = engine.ExportableQuery(d, req.SQL)
+	}
+
+	if err == nil {
+		_, err = s.engine.Schemas(r.Context(), g.Connection, password)
+	}
+
+	if err != nil {
+		writeEngineError(w, r, err)
+
+		return
+	}
+
+	plain, _ := json.Marshal(exportTicket{
+		User: currentUser(r).ID, Connection: g.Connection.ID, SQL: req.SQL, Format: req.Format, Name: req.Name,
+		Expires: time.Now().Add(exportTicketTTL).Unix(),
+	})
+
+	ticket, err := s.cipher.Encrypt(string(plain))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "seal export ticket")
+
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"ticket": ticket})
+}
+
+// exportQuery streams every row of the statement of a ticket as CSV or
+// JSON. The grant is checked again: it may have changed since.
+func (s *Server) exportQuery(w http.ResponseWriter, r *http.Request) {
+	var tk exportTicket
+
+	plain, err := s.cipher.Decrypt(r.URL.Query().Get("ticket"))
+	if err != nil || json.Unmarshal([]byte(plain), &tk) != nil ||
+		tk.User != currentUser(r).ID || tk.Connection != r.PathValue("id") || time.Now().Unix() > tk.Expires {
+		writeError(w, http.StatusBadRequest, "the export link is invalid or expired; start the export again")
+
+		return
+	}
+
+	g, password := s.grant(w, r)
+	if g == nil {
+		return
+	}
+
+	name := safeName(tk.Name) + "." + tk.Format
+	types := map[string]string{"csv": "text/csv; charset=utf-8", "json": "application/json"}
+
+	lw := &lazyWriter{w: w, headers: func(h http.Header) {
+		h.Set("Content-Type", types[tk.Format])
+		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+		h.Set("Cache-Control", "no-store")
+	}}
+
+	start := time.Now()
+	stats, err := s.engine.Export(r.Context(), g.Connection, password, engine.ExportRequest{
+		Format: tk.Format, Query: tk.SQL, Timeout: s.runTimeout(g.Connection, nil),
+	}, lw)
+
+	var rows int64
+	if stats != nil {
+		rows = stats.Rows
+	}
+
+	s.log(r.Context(), currentUser(r), g.Connection, fmt.Sprintf("-- export %s\n%s", tk.Format, engine.Redact(tk.SQL)), err, rows, time.Since(start).Milliseconds())
+
+	if err != nil {
+		if !lw.started {
+			writeEngineError(w, r, err)
+
+			return
+		}
+
+		slog.Warn("query export failed", "connection", g.Connection.ID, "error", err)
+		panic(http.ErrAbortHandler)
+	}
+
+	if !lw.started {
+		lw.Write(nil) //nolint:errcheck // An empty export still sends its headers.
+	}
+}
+
+// safeName keeps letters, digits, dots and dashes of a file name.
+func safeName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if r == '.' || r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
+		}
+
+		return '_'
+	}, strings.TrimSpace(name))
+
+	name = strings.Trim(name, "._")
+	if name == "" || len(name) > 100 {
+		return "result"
+	}
+
+	return name
 }
 
 func orAll(schema string) string {

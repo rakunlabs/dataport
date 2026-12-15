@@ -8,7 +8,9 @@
 
   // table is the qualified, quoted table name, for INSERT statements; dbType
   // decides how values are written in SQL.
-  let { columns, rows, name, table = '', dbType = 'postgres' }: { columns: Column[]; rows: unknown[][]; name: string; table?: string; dbType?: string } = $props();
+  // onexportall downloads every row of the statement from the server, for a
+  // result cut off by the row cap.
+  let { columns, rows, name, table = '', dbType = 'postgres', onexportall }: { columns: Column[]; rows: unknown[][]; name: string; table?: string; dbType?: string; onexportall?: (format: 'csv' | 'json') => void } = $props();
 
   let open = $state(false);
   let copied = $state('');
@@ -60,8 +62,14 @@
   </button>
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="popover absolute right-0 bottom-7 z-30 w-52" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
-      <p class="px-3 pt-1 pb-0.5 text-2xs font-medium text-faint uppercase">{t('result.download')}</p>
+    <div class="popover absolute right-0 bottom-7 z-30 w-56" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+      {#if onexportall}
+        <p class="px-3 pt-1 pb-0.5 text-2xs font-medium text-faint uppercase">{t('result.exportAll')}</p>
+        <button class="menu-item" role="menuitem" title={t('result.exportAllHint')} onclick={() => ((open = false), onexportall('csv'))}><Download size={13} /> CSV</button>
+        <button class="menu-item" role="menuitem" title={t('result.exportAllHint')} onclick={() => ((open = false), onexportall('json'))}><Download size={13} /> JSON</button>
+        <div class="menu-sep"></div>
+      {/if}
+      <p class="px-3 pt-1 pb-0.5 text-2xs font-medium text-faint uppercase">{onexportall ? t('result.downloadLoaded') : t('result.download')}</p>
       <button class="menu-item" role="menuitem" onclick={() => exportAs('csv')}><Download size={13} /> CSV</button>
       <button class="menu-item" role="menuitem" onclick={() => exportAs('json')}><Download size={13} /> JSON</button>
       <div class="menu-sep"></div>

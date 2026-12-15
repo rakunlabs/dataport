@@ -24,6 +24,9 @@ export interface ResultSet {
   // Set while a run started into a new result (Ctrl+\) is still going; the
   // result shows its timer and stop button until the run's results replace it.
   pending?: { queryId: string; startedAt: number; cancelling: boolean };
+  // Set while more rows of a cut-off result are being read, all for every
+  // row the server allows.
+  fetching?: { queryId: string; all: boolean };
   // Pending edits of a query result read from one table.
   edit?: EditState;
   // Set on the result of an explain: the plan and how it was read.

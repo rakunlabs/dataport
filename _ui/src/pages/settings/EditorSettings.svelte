@@ -134,6 +134,13 @@ SELECT COUNT(*) FROM orders;
           <span class="block text-xs text-muted">{t('settings.resultInNewTabHint')}</span>
         </span>
       </label>
+      <label class="flex items-start gap-2 text-sm">
+        <input type="checkbox" class="mt-0.5" bind:checked={prefs.autoFetch} onchange={change} />
+        <span>
+          <span class="block">{t('settings.autoFetch')}</span>
+          <span class="block text-xs text-muted">{t('settings.autoFetchHint')}</span>
+        </span>
+      </label>
     </section>
 
     <section class="space-y-2.5">

@@ -166,6 +166,8 @@ func New(cfg *config.Config, st *store.Store, au *auth.Auth, ci *crypto.Cipher, 
 	user.GET("/connections/{id}/users", s.dbUsers)
 	user.GET("/connections/{id}/grants", s.dbGrants)
 	user.GET("/connections/{id}/export", s.export)
+	user.POST("/connections/{id}/export-query", s.checkExportQuery)
+	user.GET("/connections/{id}/export-query", s.exportQuery)
 	user.POST("/connections/{id}/import", s.importRows)
 	user.POST("/connections/{id}/transfer", s.transfer)
 	user.POST("/connections/{id}/generate", s.generate)

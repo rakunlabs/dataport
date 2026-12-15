@@ -34,7 +34,12 @@ type RowFunc func(row []any) error
 // StreamTable reads every row of a table on conn, in batches the driver
 // fetches, and hands the raw scanned values to fn. The columns describe them.
 func StreamTable(ctx context.Context, d Driver, conn Querier, schema, table string, columns func([]Column) error, fn RowFunc) error {
-	rows, err := conn.QueryContext(ctx, "SELECT * FROM "+qualify(d, schema, table))
+	return StreamQuery(ctx, conn, "SELECT * FROM "+qualify(d, schema, table), columns, fn)
+}
+
+// StreamQuery reads every row of a query on conn, as StreamTable does.
+func StreamQuery(ctx context.Context, conn Querier, query string, columns func([]Column) error, fn RowFunc) error {
+	rows, err := conn.QueryContext(ctx, query)
 	if err != nil {
 		return err
 	}

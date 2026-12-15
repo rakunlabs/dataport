@@ -27,6 +27,9 @@ type ExportRequest struct {
 	Structure bool
 	Data      bool
 	Timeout   time.Duration
+	// Query exports the rows of one reading statement instead of tables,
+	// as CSV or JSON.
+	Query string
 }
 
 // ExportStats tells the log what an export wrote.
@@ -78,6 +81,10 @@ func safeFileName(name string) string {
 // Export writes the tables to w. Several tables in CSV or JSON become a zip
 // with one file per table; SQL is one script.
 func (m *Manager) Export(ctx context.Context, c *store.Connection, password string, req ExportRequest, w io.Writer) (*ExportStats, error) {
+	if req.Query != "" {
+		return m.exportQuery(ctx, c, password, req, w)
+	}
+
 	switch {
 	case len(req.Tables) == 0:
 		return nil, fmt.Errorf("%w: no table chosen", ErrBadExport)
@@ -130,6 +137,13 @@ func (m *Manager) Export(ctx context.Context, c *store.Connection, password stri
 func exportTable(ctx context.Context, d Driver, conn *sql.Conn, schema, table, format string, w io.Writer, stats *ExportStats) error {
 	stats.Tables++
 
+	return exportRows(d, format, w, stats, func(columns func([]Column) error, fn RowFunc) error {
+		return StreamTable(ctx, d, conn, schema, table, columns, fn)
+	})
+}
+
+// exportRows writes the rows a stream hands over as CSV or JSON.
+func exportRows(d Driver, format string, w io.Writer, stats *ExportStats, stream func(columns func([]Column) error, fn RowFunc) error) error {
 	var (
 		cols    []Column
 		binary  []bool
@@ -140,7 +154,7 @@ func exportTable(ctx context.Context, d Driver, conn *sql.Conn, schema, table, f
 		keys    [][]byte
 	)
 
-	err := StreamTable(ctx, d, conn, schema, table, func(c []Column) error {
+	err := stream(func(c []Column) error {
 		cols = c
 		binary = make([]bool, len(c))
 
@@ -225,6 +239,70 @@ func exportTable(ctx context.Context, d Driver, conn *sql.Conn, schema, table, f
 	_, err = io.WriteString(w, "\n]\n")
 
 	return err
+}
+
+// ErrNotReadQuery refuses a query export of anything but one reading
+// statement: the export runs it outside the confirmation of writes.
+var ErrNotReadQuery = errors.New("only a single reading statement can be exported")
+
+// ExportableQuery returns the one reading statement of a query export, as
+// checked for a read-only run: the export runs it outside the confirmation
+// of writes, whatever the grant.
+func ExportableQuery(d Driver, query string) (string, error) {
+	stmts, err := Validate(d, query, true)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrBadExport, err)
+	}
+
+	if len(stmts) != 1 || Classify(d, stmts[0]) != RiskRead {
+		return "", fmt.Errorf("%w: %w", ErrBadExport, ErrNotReadQuery)
+	}
+
+	return stmts[0], nil
+}
+
+// exportQuery runs one reading statement and writes every row it returns as
+// CSV or JSON, beyond the row cap of the workspace.
+func (m *Manager) exportQuery(ctx context.Context, c *store.Connection, password string, req ExportRequest, w io.Writer) (*ExportStats, error) {
+	format, query, timeout := req.Format, req.Query, req.Timeout
+	if format != "csv" && format != "json" {
+		return nil, fmt.Errorf("%w: unknown format %q", ErrBadExport, format)
+	}
+
+	stats := &ExportStats{}
+
+	err := m.Session(ctx, c, password, timeout, func(ctx context.Context, d Driver, conn *sql.Conn) (err error) {
+		stmt, err := ExportableQuery(d, query)
+		if err != nil {
+			return err
+		}
+
+		bw := bufio.NewWriterSize(w, 64<<10)
+		defer func() {
+			if ferr := bw.Flush(); err == nil {
+				err = ferr
+			}
+		}()
+
+		// A read-only transaction, as for a read-only run, where the
+		// database has one: a function called by the SELECT cannot write.
+		var q Querier = conn
+		if transactional(d) && useTransaction(d, true) {
+			tx, err := beginTx(ctx, d, conn, true)
+			if err != nil {
+				return fmt.Errorf("begin; %w", err)
+			}
+			defer func() { _ = tx.Rollback() }()
+
+			q = tx
+		}
+
+		return exportRows(d, format, bw, stats, func(columns func([]Column) error, fn RowFunc) error {
+			return StreamQuery(ctx, q, stmt, columns, fn)
+		})
+	})
+
+	return stats, err
 }
 
 func csvText(v any) string {

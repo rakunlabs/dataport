@@ -26,6 +26,7 @@
     onrange,
     paint,
     defaults,
+    onend,
   }: {
     columns: Column[];
     rows: unknown[][];
@@ -46,6 +47,8 @@
     // What a new row's column gets when left alone, such as its default
     // expression; shown in its empty cells.
     defaults?: { text: string; tone?: 'auto' | 'warn' }[];
+    // Called when the grid is scrolled near its last row, to read more.
+    onend?: () => void;
   } = $props();
 
   const rowHeight = 26;
@@ -191,10 +194,11 @@
   // double click was, for the caret.
   let editing = $state<{ row: number; col: number; value: string; isNull: boolean; isDefault: boolean; typed: boolean; readonly?: boolean; at?: { x: number; y: number } } | null>(null);
 
-  // Measure initial column widths from the header and the first rows.
+  // Measure initial column widths from the header and the first rows. A new
+  // result brings new columns; rows added below keep widths and selection.
   $effect(() => {
     const cols = columns;
-    const sample = rows.slice(0, 100);
+    const sample = untrack(() => rows.slice(0, 100));
     widths = cols.map((c, i) => {
       let w = c.name.length * 7.4 + Math.min(c.type.length, 14) * 6.2 + 44;
       for (const r of sample) {
@@ -556,7 +560,10 @@
   class="relative h-full min-h-0 overflow-auto outline-none"
   bind:this={scroller}
   bind:clientHeight={viewport}
-  onscroll={() => (scrollTop = scroller.scrollTop)}
+  onscroll={() => {
+    scrollTop = scroller.scrollTop;
+    if (onend && scrollTop > 0 && scrollTop + viewport >= total * rowHeight - rowHeight * 5) onend();
+  }}
   tabindex="0"
   role="grid"
   aria-rowcount={total}

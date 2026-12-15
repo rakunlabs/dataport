@@ -41,6 +41,8 @@ export interface Prefs {
   blankLineSplits: boolean;
   // Results of a statement run from its gutter button open in a new tab.
   resultInNewTab: boolean;
+  // Scrolling to the end of a cut-off result reads the next rows.
+  autoFetch: boolean;
   // Fill in placeholders before a run.
   variables: boolean;
   variableSyntaxes: VariableSyntaxes;
@@ -65,6 +67,7 @@ export const defaultPrefs: Prefs = {
   statementRun: true,
   blankLineSplits: true,
   resultInNewTab: false,
+  autoFetch: true,
   variables: true,
   variableSyntaxes: { atSet: true, shell: true, named: false, mybatis: true },
   manualTx: false,

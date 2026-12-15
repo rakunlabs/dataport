@@ -2,14 +2,14 @@
   import { drag } from '@/lib/helper/drag';
   import { keepEdits } from '@/lib/stores/edits.svelte';
   import { t } from '@/lib/i18n/index.svelte';
-  import { Play, Square, Save, Lock, SquareArrowOutUpRight, CopyPlus, Check, Undo2, Activity, WrapText, Sparkles, AlignLeft, ListVideo, SlidersHorizontal, LoaderCircle } from '@lucide/svelte';
+  import { Play, Square, Save, Lock, SquareArrowOutUpRight, CopyPlus, Check, Undo2, Activity, WrapText, Sparkles, AlignLeft, ListVideo, SlidersHorizontal, LoaderCircle, FileDown } from '@lucide/svelte';
   import ExplainDialog from '@/lib/components/dialogs/ExplainDialog.svelte';
   import type { SQLNamespace } from '@codemirror/lang-sql';
   import SqlEditor from '@/lib/components/editor/SqlEditor.svelte';
   import ResultPanel from '@/lib/components/result/ResultPanel.svelte';
   import RunTimer from '@/lib/components/result/RunTimer.svelte';
   import DbIcon from '@/lib/components/ui/DbIcon.svelte';
-  import { cancel, cancelPending, connection, endTx, explain, explainOptions, loadColumns, loadObjects, loadSchemas, persist, run, runInNewTab, saveExplainOptions, saveTab, setManualTx, setSelfReadOnly, openNotebook, ws, workspaceConnections, type Tab } from '@/lib/stores/workspace.svelte';
+  import { cancel, cancelPending, connection, endTx, explain, explainOptions, exportQuery, loadColumns, loadObjects, loadSchemas, persist, run, runInNewTab, saveExplainOptions, saveTab, setManualTx, setSelfReadOnly, openNotebook, ws, workspaceConnections, type Tab } from '@/lib/stores/workspace.svelte';
   import type { SqlCatalog } from '@/lib/components/editor/editorSetup';
   import type { InlineState } from '@/lib/components/editor/inlineComplete';
   import { defaultSchemas } from '@/lib/helper/sourceTable';
@@ -229,6 +229,7 @@
           { label: t('editor.runNewResult'), icon: CopyPlus, hidden: !tab.result && !besideRuns, action: beside },
           { label: t('editor.runNewTab'), icon: SquareArrowOutUpRight, action: elsewhere },
           { label: t('explain.menu'), icon: Activity, hidden: !conn?.explain?.supported, action: () => openExplain(sql) },
+          ...exportItems(sql),
         ],
       };
       return;
@@ -236,6 +237,22 @@
 
     if (prefs.resultInNewTab) elsewhere();
     else return here();
+  }
+
+  // Export to a file runs a statement on the server and downloads every row
+  // without showing them, as DBeaver's "Export From Query".
+  function exportItems(sql: string): MenuItem[] {
+    return [
+      { label: t('query.exportCsv'), icon: FileDown, action: () => void exportQuery(tab.id, sql, 'csv') },
+      { label: t('query.exportJson'), icon: FileDown, action: () => void exportQuery(tab.id, sql, 'json') },
+    ];
+  }
+
+  function openExportMenu(e: MouseEvent) {
+    const sql = editor?.currentStatement() ?? tab.sql;
+    if (!sql.trim()) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    stmtMenu = { x: r.left, y: r.bottom + 4, items: exportItems(sql) };
   }
 
   // Explain asks for its options first, as DBeaver does, then shows the
@@ -351,6 +368,7 @@
       </button>
     {/if}
     <button class="btn" onclick={save} title="Ctrl+S"><Save size={14} /> {tab.savedId ? t('query.save') : t('query.saveAs')}</button>
+    <button class="icon-btn" onclick={(e) => { e.stopPropagation(); openExportMenu(e); }} disabled={!tab.sql.trim()} title={t('query.exportHint')} aria-label={t('query.export')}><FileDown size={14} /></button>
     <button class="icon-btn" onclick={() => editor?.format()} disabled={!tab.sql.trim()} title="{t('editor.format')} (Ctrl+Shift+F)" aria-label={t('editor.format')}><AlignLeft size={14} /></button>
     <button class="icon-btn" aria-pressed={prefs.wrap} onclick={toggleWrap} title="{t('editor.wrap')} ({altKeys}Z)" aria-label={t('editor.wrap')}><WrapText size={14} /></button>
     {#if session.user?.ai_complete}

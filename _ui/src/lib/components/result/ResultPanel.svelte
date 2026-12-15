@@ -2,11 +2,11 @@
   import PendingEdits from '@/lib/components/edit/PendingEdits.svelte';
   import EditPreview from '@/lib/components/edit/EditPreview.svelte';
   import { drag } from '@/lib/helper/drag';
-  import { CircleCheck, CircleX, TriangleAlert, Info, Copy, ChevronRight, ChevronDown, ChevronUp, Rows3, X, PanelRight, RefreshCw, Square, LoaderCircle, Ban, Plus, Trash2, Undo2, Pencil, KeyRound, Palette, Calculator, TableProperties, Table2, Eraser, Sparkles } from '@lucide/svelte';
+  import { CircleCheck, CircleX, TriangleAlert, Info, Copy, ChevronRight, ChevronDown, ChevronUp, Rows3, X, PanelRight, RefreshCw, Square, LoaderCircle, Ban, Plus, Trash2, Undo2, Pencil, KeyRound, Palette, Calculator, TableProperties, Table2, Eraser, Sparkles, ChevronsDown } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
   import { formatRows, sqlFormats, type CopyFormat } from '@/lib/helper/copy';
   import { copyText } from '@/lib/helper/clipboard';
-  import { cancel, cancelPending, cancelResult, connection, explain, loadColumns, totalOf, qualified, reloadResult, runTable, tableKey, ws } from '@/lib/stores/workspace.svelte';
+  import { cancel, cancelFetch, cancelPending, cancelResult, connection, explain, exportResult, fetchMore, loadColumns, pageSize, totalOf, qualified, reloadResult, runTable, tableKey, ws } from '@/lib/stores/workspace.svelte';
   import RunTimer from '@/lib/components/result/RunTimer.svelte';
   import PlanView from '@/lib/components/result/PlanView.svelte';
   import TotalCount from '@/lib/components/result/TotalCount.svelte';
@@ -31,6 +31,7 @@
   import { withCredentials } from '@/lib/stores/credentials.svelte';
   import { ask, assistantAvailable } from '@/lib/stores/assistant.svelte';
   import { t } from '@/lib/i18n/index.svelte';
+  import { prefs } from '@/lib/stores/prefs.svelte';
   import { overlayScroll } from '@/lib/helper/overlayScroll';
   import { fillOf, firstToFill, quickValues, type Quick } from '@/lib/helper/cellValues';
   import { tick } from 'svelte';
@@ -587,6 +588,14 @@
     void reloadResult(tab.id, tab.activeResult);
   }
 
+  function more(all: boolean) {
+    if (!refreshable) return;
+    void fetchMore(tab.id, tab.activeResult, all);
+  }
+
+  // Scrolling to the end of a cut-off result reads the next page by itself.
+  const autoFetch = $derived(prefs.autoFetch && !!current?.truncated && !current.fetching && refreshable ? () => more(false) : undefined);
+
 </script>
 
 <svelte:window
@@ -801,6 +810,7 @@
             onselect={select}
             onrange={(rows, cols) => (range = { rows, cols })}
             {paint}
+            onend={autoFetch}
           />
           </div>
           {#if !current.rows?.length && !(edit?.inserted.length)}
@@ -874,13 +884,32 @@
           {t('result.rows', { count: current.rows?.length ?? 0 })}
           {#if current.truncated && totalOf(tab, current)?.count === undefined}<span class="ml-1 text-warn">· {t('result.truncated')}</span>{/if}
         </span>
+        {#if current.fetching}
+          <span class="flex items-center gap-1 text-muted"><LoaderCircle size={12} class="animate-spin" /> {t('result.fetching')}</span>
+          <button class="btn h-[22px] px-1.5 text-xs" onclick={() => cancelFetch(tab.id, tab.activeResult)}>
+            <Square size={9} fill="currentColor" class="text-danger" /> {t('query.stop')}
+          </button>
+        {:else if current.truncated && refreshable}
+          <button class="btn h-[22px] px-1.5 text-xs" onclick={() => more(false)} title={t('result.fetchNextHint')}>
+            <ChevronDown size={13} /> {t('result.fetchNext', { count: pageSize(tab) })}
+          </button>
+          <button class="btn h-[22px] px-1.5 text-xs" onclick={() => more(true)} title={t('result.fetchAllHint')}>
+            <ChevronsDown size={13} /> {t('result.fetchAll')}
+          </button>
+        {/if}
         <TotalCount {tab} index={tab.activeResult} />
       {/if}
       {#if current && !pending}<span class="tabular-nums">{formatDuration(current.duration_ms)}</span>{/if}
       {#if current}<span class="min-w-0 flex-1 truncate font-mono text-faint" title={current.statement}>{current.statement}</span>{:else}<span class="flex-1"></span>{/if}
 
       {#if current?.kind === 'rows' && current.rows?.length}
-        <ExportMenu columns={current.columns ?? []} rows={current.rows} name={tab.table || tab.title} {dbType} />
+        <ExportMenu
+          columns={current.columns ?? []}
+          rows={current.rows}
+          name={tab.table || tab.title}
+          {dbType}
+          onexportall={current.truncated && refreshable ? (f) => void exportResult(tab.id, tab.activeResult, f) : undefined}
+        />
       {/if}
       {#if refreshable}
         <button class="icon-btn size-[22px]" onclick={refresh} title={t('result.refresh')} aria-label={t('result.refresh')}><RefreshCw size={13} /></button>

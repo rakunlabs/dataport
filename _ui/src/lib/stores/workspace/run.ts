@@ -1,4 +1,4 @@
-import { api, ApiError } from '@/lib/api/client';
+import { api, ApiError, qs } from '@/lib/api/client';
 import type { CountResult, ExecResult, ExplainOptions, ExplainResult, ResultSet, TxInfo } from '@/lib/api/types';
 import { t as tr } from '@/lib/i18n/index.svelte';
 import { prefs, savePrefs } from '@/lib/stores/prefs.svelte';
@@ -308,6 +308,102 @@ export function reloadResult(id: string, index: number) {
   return executeBeside(t, r.statement, index);
 }
 
+// fetchMore reads a cut-off query result again with more rows, as
+// DBeaver's "Fetch next page" and "Fetch all rows": the next page of the
+// tab's row count, or with all as many as the server allows. The statement
+// runs again read-only, so a write can never repeat. The new rows are added
+// below the loaded ones, so the grid keeps its place and its edits.
+export async function fetchMore(id: string, index: number, all = false) {
+  const t = findTab(id);
+  const r = t?.result?.results[index];
+  if (!t || !r || r.pending || r.fetching || r.kind !== 'rows' || !r.truncated) return;
+  const loaded = r.rows?.length ?? 0;
+  const queryId = newId();
+  r.fetching = { queryId, all };
+  try {
+    const res = await withCredentials(t.connectionId, () =>
+      api.post<ExecResult>(`/connections/${t.connectionId}/query`, {
+        sql: r.statement,
+        query_id: queryId,
+        max_rows: all ? -1 : loaded + pageSize(t),
+        timeout_sec: t.timeoutSec >= 0 ? t.timeoutSec : undefined,
+        read_only: true,
+      }),
+    );
+    const next = res.results.find((x) => x.kind === 'rows' || x.error);
+    if (next?.error) throw new Error(next.error);
+    // The result may have been closed or replaced meanwhile.
+    if (r.fetching?.queryId !== queryId) return;
+    if (!next || (next.columns?.length ?? 0) !== (r.columns?.length ?? 0)) throw new Error(tr('result.fetchChanged'));
+    const rows = next.rows ?? [];
+    if (rows.length > loaded) (r.rows ??= []).push(...rows.slice(loaded));
+    r.truncated = next.truncated && rows.length > loaded;
+  } catch (e) {
+    if (r.fetching?.queryId === queryId) toast(errorMessage(e), 'error');
+  } finally {
+    if (r.fetching?.queryId === queryId) r.fetching = undefined;
+  }
+}
+
+// cancelFetch stops reading more rows into a result.
+export function cancelFetch(id: string, index: number) {
+  const r = findTab(id)?.result?.results[index];
+  if (!r?.fetching) return;
+  void api.post(`/queries/${r.fetching.queryId}/cancel`).catch(() => {});
+  r.fetching = undefined;
+}
+
+// pageSize is how many rows one more page of a query result reads.
+export function pageSize(t: Tab): number {
+  return t.maxRows > 0 ? t.maxRows : connection(t.connectionId)?.max_rows || 100;
+}
+
+// exportResult downloads every row of a result's statement, beyond the row
+// cap, as DBeaver's "Export data".
+export function exportResult(id: string, index: number, format: ExportFormat) {
+  const t = findTab(id);
+  const r = t?.result?.results[index];
+  if (!t || !r) return;
+  return download(t.connectionId, r.statement, t.title, format);
+}
+
+// exportQuery downloads every row of a statement of the editor without
+// showing them, as DBeaver's "Export From Query"; variables are filled in
+// as for a run.
+export async function exportQuery(id: string, sql: string, format: ExportFormat) {
+  const t = findTab(id);
+  const text = sql.trim();
+  if (!t || !text) return;
+  const prepared = await prepareSQL(t, text, sql);
+  if (!prepared) return;
+  return download(t.connectionId, prepared, t.title, format);
+}
+
+export type ExportFormat = 'csv' | 'json';
+
+// download has the server run the statement again and stream the file. A
+// check first turns sign-in, permission and "not one reading statement"
+// into a message and returns a short-lived ticket; the file then comes
+// from a plain link, as a table export does, so it never sits in the page.
+async function download(connectionId: string, sql: string, name: string, format: ExportFormat) {
+  const path = `/connections/${connectionId}/export-query`;
+  let ticket: string;
+  try {
+    ({ ticket } = await withCredentials(connectionId, () => api.post<{ ticket: string }>(path, { sql, format, name })));
+  } catch (e) {
+    toast(errorMessage(e), 'error');
+    return;
+  }
+
+  const a = document.createElement('a');
+  a.href = `./api/v1${path}${qs({ ticket })}`;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  toast(tr('export.started'), 'success');
+}
+
 // cancelResult stops the run behind one result of a tab.
 export async function cancelResult(id: string, index: number) {
   const p = findTab(id)?.result?.results[index]?.pending;
@@ -349,10 +445,31 @@ export async function run(id: string, sql?: string, mode: RunMode = 'replace'): 
 
   // Placeholders are filled in on the client; @set declarations above the
   // statement in the editor count too when only part of it runs.
+  const prepared = await prepareSQL(t, text, sql);
+  if (!prepared) return;
+  text = prepared;
+
+  if (beside) return executeBeside(t, text);
+
+  // Replacing the results looked at drops their unsaved edits.
+  if (t.kind === 'query' && mode === 'replace' && !t.result?.results[t.activeResult]?.pending) {
+    const old = t.result?.results ?? [];
+    const current = old[t.activeResult]?.run;
+    const lost = old.filter((r) => r.run === current).reduce((n, r) => n + (r.edit?.count ?? 0), 0);
+    if (lost && !confirm(tr('edit.discardConfirm', { count: lost }))) return;
+  }
+
+  return execute(t, text, false, mode);
+}
+
+// prepareSQL fills in the variables of the text and gives the statements
+// the ";" the server splits at; nothing when the user cancels. part is the
+// part of the editor that runs, when not all of it.
+async function prepareSQL(t: Tab, text: string, part?: string): Promise<string | undefined> {
   if (prefs.variables) {
     const syn = prefs.variableSyntaxes;
     const dbType = connection(t.connectionId)?.db_type ?? '';
-    const scope = sql !== undefined && sql.trim() !== t.sql.trim() ? declarationsBefore(t.sql, sql, dbType) + text : text;
+    const scope = part !== undefined && part.trim() !== t.sql.trim() ? declarationsBefore(t.sql, part, dbType) + text : text;
     const missing = placeholders(scope, syn, dbType).filter((p) => p.value === undefined);
     let given: Record<string, string> = {};
     if (missing.length) {
@@ -366,19 +483,7 @@ export async function run(id: string, sql?: string, mode: RunMode = 'replace'): 
 
   // Statements the editor tells apart by their lines alone get the ";" the
   // server splits at.
-  text = separate(text, connection(t.connectionId)?.db_type ?? '', prefs.blankLineSplits);
-
-  if (beside) return executeBeside(t, text);
-
-  // Replacing the results looked at drops their unsaved edits.
-  if (t.kind === 'query' && mode === 'replace' && !t.result?.results[t.activeResult]?.pending) {
-    const old = t.result?.results ?? [];
-    const current = old[t.activeResult]?.run;
-    const lost = old.filter((r) => r.run === current).reduce((n, r) => n + (r.edit?.count ?? 0), 0);
-    if (lost && !confirm(tr('edit.discardConfirm', { count: lost }))) return;
-  }
-
-  return execute(t, text, false, mode);
+  return separate(text, connection(t.connectionId)?.db_type ?? '', prefs.blankLineSplits);
 }
 
 // declarationsBefore returns the @set lines of the document, so running one
