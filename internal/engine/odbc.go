@@ -37,7 +37,27 @@ func (odbcDriver) Target() string     { return TargetDSN }
 func (d odbcDriver) Dialect() Dialect { return odbcDialects[d.dialect].split }
 
 func (odbcDriver) ForConnection(c *store.Connection) Driver {
-	return odbcDriver{dialect: strings.ToLower(strings.TrimSpace(c.Options["dialect"]))}
+	dialect := strings.ToLower(strings.TrimSpace(c.Options["dialect"]))
+	if dialect == "" {
+		dialect = guessODBCDialect(c.Options["dsn"])
+	}
+
+	return odbcDriver{dialect: dialect}
+}
+
+// guessODBCDialect picks the dialect from a connection string that names its
+// driver, as Driver={Ingres}, for connections saved without one.
+func guessODBCDialect(dsn string) string {
+	s := strings.ToLower(dsn)
+
+	switch {
+	case strings.Contains(s, "ingres") || strings.Contains(s, "actian") || strings.Contains(s, "vectorwise"):
+		return "ingres"
+	case strings.Contains(s, "db2"):
+		return "db2"
+	}
+
+	return ""
 }
 
 type odbcDialect struct {
@@ -59,7 +79,7 @@ type odbcCatalog interface {
 func doubleQuote(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
 var odbcDialects = map[string]odbcDialect{
-	"":       {split: DialectStandard, quote: doubleQuote, catalog: infoSchema{ph: questionMark, exclude: []string{"information_schema", "pg_catalog", "sys", "sysibm"}}},
+	"":       {split: DialectStandard, quote: doubleQuote, catalog: firstCatalog{infoSchema{ph: questionMark, exclude: []string{"information_schema", "pg_catalog", "sys", "sysibm"}}, ingresCatalog{}, db2Catalog{}}},
 	"ingres": {split: DialectStandard, quote: doubleQuote, catalog: ingresCatalog{}},
 	"db2":    {split: DialectStandard, quote: doubleQuote, catalog: db2Catalog{}},
 	"mysql": {split: DialectMySQL, quote: func(n string) string { return "`" + strings.ReplaceAll(n, "`", "``") + "`" },
@@ -172,6 +192,41 @@ func (d odbcDriver) Columns(ctx context.Context, db Querier, schema, table strin
 	return d.spec().catalog.Columns(ctx, db, schema, table)
 }
 
+// firstCatalog tries each catalog in turn, for an ODBC connection whose
+// database is not known: information_schema, then Ingres, then DB2.
+type firstCatalog []odbcCatalog
+
+func firstOf[T any](cats firstCatalog, fn func(odbcCatalog) (T, error)) (T, error) {
+	var first error
+
+	for _, c := range cats {
+		v, err := fn(c)
+		if err == nil {
+			return v, nil
+		}
+
+		if first == nil {
+			first = err
+		}
+	}
+
+	var zero T
+
+	return zero, first
+}
+
+func (f firstCatalog) Schemas(ctx context.Context, db Querier) ([]string, error) {
+	return firstOf(f, func(c odbcCatalog) ([]string, error) { return c.Schemas(ctx, db) })
+}
+
+func (f firstCatalog) Objects(ctx context.Context, db Querier, schema string) ([]Object, error) {
+	return firstOf(f, func(c odbcCatalog) ([]Object, error) { return c.Objects(ctx, db, schema) })
+}
+
+func (f firstCatalog) Columns(ctx context.Context, db Querier, schema, table string) ([]ColumnInfo, error) {
+	return firstOf(f, func(c odbcCatalog) ([]ColumnInfo, error) { return c.Columns(ctx, db, schema, table) })
+}
+
 // ////////////////////////////////////////////
 // Ingres
 
@@ -192,7 +247,7 @@ WHERE system_use = 'U' AND table_type IN ('T', 'V') ORDER BY 1`)
 
 func (ingresCatalog) Objects(ctx context.Context, db Querier, schema string) ([]Object, error) {
 	rows, err := db.QueryContext(ctx, `SELECT TRIM(table_name), CASE table_type WHEN 'V' THEN 'view' ELSE 'table' END
-FROM iitables WHERE system_use = 'U' AND table_type IN ('T', 'V') AND table_owner = ? ORDER BY 1`, schema)
+FROM iitables WHERE system_use = 'U' AND table_type IN ('T', 'V') AND TRIM(table_owner) = ? ORDER BY 1`, schema)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +260,7 @@ func (ingresCatalog) Columns(ctx context.Context, db Querier, schema, table stri
 	rows, err := db.QueryContext(ctx, `SELECT TRIM(column_name), TRIM(column_datatype) ||
 CASE WHEN TRIM(column_datatype) IN ('CHAR', 'VARCHAR', 'NCHAR', 'NVARCHAR', 'BYTE', 'VARBYTE') THEN '(' || VARCHAR(column_length) || ')' ELSE '' END,
 CASE column_nulls WHEN 'Y' THEN 1 ELSE 0 END, '', CASE WHEN key_sequence > 0 THEN 1 ELSE 0 END
-FROM iicolumns WHERE table_owner = ? AND table_name = ? ORDER BY column_sequence`, schema, table)
+FROM iicolumns WHERE TRIM(table_owner) = ? AND TRIM(table_name) = ? ORDER BY column_sequence`, schema, table)
 	if err != nil {
 		return nil, err
 	}

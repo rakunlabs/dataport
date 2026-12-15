@@ -124,6 +124,45 @@ func TestOracleDescriptor(t *testing.T) {
 	}
 }
 
+func TestODBCDialectGuess(t *testing.T) {
+	for dsn, want := range map[string]string{
+		"Driver={Ingres};Server=@db,tcp_ip,II;Database=app": "ingres",
+		"DRIVER={Actian Vector};SERVER=x":                   "ingres",
+		"Driver={IBM DB2 ODBC DRIVER};Database=x":           "db2",
+		"DSN=warehouse":                                     "",
+	} {
+		if got := guessODBCDialect(dsn); got != want {
+			t.Fatalf("%q: got %q, want %q", dsn, got, want)
+		}
+	}
+
+	d := (odbcDriver{}).ForConnection(&store.Connection{Options: map[string]string{"dsn": "Driver={Ingres}", "dialect": "db2"}}).(odbcDriver)
+	if d.dialect != "db2" {
+		t.Fatalf("the dialect option should win, got %q", d.dialect)
+	}
+
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if _, err := db.Exec(`CREATE TABLE iitables (table_owner TEXT, table_name TEXT, table_type TEXT, system_use TEXT);
+INSERT INTO iitables VALUES ('ingres  ', 'orders  ', 'T', 'U'), ('$ingres', 'iirelation', 'T', 'S')`); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := odbcDialects[""].catalog.Schemas(context.Background(), db)
+	if err != nil || !reflect.DeepEqual(got, []string{"ingres"}) {
+		t.Fatalf("schemas %v, %v", got, err)
+	}
+
+	objs, err := odbcDialects[""].catalog.Objects(context.Background(), db, "ingres")
+	if err != nil || len(objs) != 1 || objs[0].Name != "orders" {
+		t.Fatalf("objects %+v, %v", objs, err)
+	}
+}
+
 func TestResolveFile(t *testing.T) {
 	root := t.TempDir()
 	data := filepath.Join(root, "data")
