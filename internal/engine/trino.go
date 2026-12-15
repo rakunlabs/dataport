@@ -131,7 +131,7 @@ func (trinoDriver) QuoteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-var trinoCatalog = infoSchema{ph: questionMark, noKeys: true, exclude: []string{"information_schema"}}
+var trinoCatalog = infoSchema{ph: questionMark, noKeys: true, exclude: []string{"information_schema"}, current: "SELECT current_schema"}
 
 func (trinoDriver) Schemas(ctx context.Context, db Querier, _ *store.Connection) ([]string, error) {
 	return trinoCatalog.Schemas(ctx, db)

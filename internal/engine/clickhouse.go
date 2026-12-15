@@ -160,7 +160,7 @@ WHERE name NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema') ORDER B
 	}
 	defer func() { _ = rows.Close() }()
 
-	return scanStrings(rows)
+	return currentFirst(ctx, db, rows, `SELECT currentDatabase()`)
 }
 
 func (clickhouseDriver) Objects(ctx context.Context, db Querier, schema string) ([]Object, error) {

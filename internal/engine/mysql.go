@@ -186,7 +186,7 @@ ORDER BY SCHEMA_NAME`)
 	}
 	defer func() { _ = rows.Close() }()
 
-	return scanStrings(rows)
+	return currentFirst(ctx, db, rows, `SELECT DATABASE()`)
 }
 
 func (mysqlDriver) Objects(ctx context.Context, db Querier, schema string) ([]Object, error) {

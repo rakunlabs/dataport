@@ -147,7 +147,7 @@ WHERE schema_name <> 'information_schema' ORDER BY schema_name`)
 	}
 	defer func() { _ = rows.Close() }()
 
-	return scanStrings(rows)
+	return currentFirst(ctx, db, rows, `SELECT current_schema()`)
 }
 
 func (d databricksDriver) Objects(ctx context.Context, db Querier, schema string) ([]Object, error) {

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 )
 
@@ -14,9 +15,26 @@ type infoSchema struct {
 	noKeys bool
 	// exclude lists system schemas that are not shown.
 	exclude []string
+	// current reads the session's schema, listed first.
+	current string
 }
 
 func questionMark(int) string { return "?" }
+
+// currentFirst reads the schema names of rows and moves the session's own,
+// read by the current query, to the front: the editor completes names
+// written without a schema from the first one. A current schema that
+// cannot be read leaves the order as it is.
+func currentFirst(ctx context.Context, db Querier, rows *sql.Rows, current string) ([]string, error) {
+	list, err := scanStrings(rows)
+	if err != nil || current == "" {
+		return list, err
+	}
+
+	name, _ := resolveOne(ctx, db, current)
+
+	return putFirst(list, strings.TrimSpace(name)), nil
+}
 
 func (s infoSchema) Schemas(ctx context.Context, db Querier) ([]string, error) {
 	q := `SELECT schema_name FROM information_schema.schemata`
@@ -30,7 +48,7 @@ func (s infoSchema) Schemas(ctx context.Context, db Querier) ([]string, error) {
 	}
 	defer func() { _ = rows.Close() }()
 
-	return scanStrings(rows)
+	return currentFirst(ctx, db, rows, s.current)
 }
 
 func (s infoSchema) Objects(ctx context.Context, db Querier, schema string) ([]Object, error) {

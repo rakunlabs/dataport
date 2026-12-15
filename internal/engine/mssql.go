@@ -229,7 +229,7 @@ ORDER BY CASE WHEN s.name = 'dbo' THEN 0 ELSE 1 END, s.name`)
 	}
 	defer func() { _ = rows.Close() }()
 
-	return scanStrings(rows)
+	return currentFirst(ctx, db, rows, `SELECT SCHEMA_NAME()`)
 }
 
 func (mssqlDriver) Objects(ctx context.Context, db Querier, schema string) ([]Object, error) {

@@ -83,11 +83,11 @@ var odbcDialects = map[string]odbcDialect{
 	"ingres": {split: DialectStandard, quote: doubleQuote, catalog: ingresCatalog{}},
 	"db2":    {split: DialectStandard, quote: doubleQuote, catalog: db2Catalog{}},
 	"mysql": {split: DialectMySQL, quote: func(n string) string { return "`" + strings.ReplaceAll(n, "`", "``") + "`" },
-		catalog: infoSchema{ph: questionMark, exclude: []string{"mysql", "information_schema", "performance_schema", "sys"}}},
+		catalog: infoSchema{ph: questionMark, exclude: []string{"mysql", "information_schema", "performance_schema", "sys"}, current: "SELECT DATABASE()"}},
 	"mssql": {split: DialectMSSQL, quote: func(n string) string { return "[" + strings.ReplaceAll(n, "]", "]]") + "]" },
-		catalog: infoSchema{ph: questionMark, exclude: []string{"information_schema", "sys"}}},
+		catalog: infoSchema{ph: questionMark, exclude: []string{"information_schema", "sys"}, current: "SELECT SCHEMA_NAME()"}},
 	"postgres": {split: DialectPostgres, quote: doubleQuote,
-		catalog: infoSchema{ph: questionMark, exclude: []string{"information_schema", "pg_catalog", "pg_toast"}}},
+		catalog: infoSchema{ph: questionMark, exclude: []string{"information_schema", "pg_catalog", "pg_toast"}, current: "SELECT current_schema()"}},
 }
 
 // OdbcDialects lists the dialect option values, for the connection form.
@@ -234,6 +234,8 @@ func (f firstCatalog) Columns(ctx context.Context, db Querier, schema, table str
 // padded with spaces.
 type ingresCatalog struct{}
 
+// Schemas lists table owners, the user's own first and the DBA's next, the
+// owners Ingres looks in for a table named without one.
 func (ingresCatalog) Schemas(ctx context.Context, db Querier) ([]string, error) {
 	rows, err := db.QueryContext(ctx, `SELECT DISTINCT TRIM(table_owner) FROM iitables
 WHERE system_use = 'U' AND table_type IN ('T', 'V') ORDER BY 1`)
@@ -242,7 +244,34 @@ WHERE system_use = 'U' AND table_type IN ('T', 'V') ORDER BY 1`)
 	}
 	defer func() { _ = rows.Close() }()
 
-	return scanStrings(rows)
+	list, err := scanStrings(rows)
+	if err != nil {
+		return nil, err
+	}
+
+	dba, _ := resolveOne(ctx, db, `SELECT TRIM(dbmsinfo('dba'))`)
+	user, _ := resolveOne(ctx, db, `SELECT TRIM(dbmsinfo('username'))`)
+
+	return putFirst(putFirst(list, dba), user), nil
+}
+
+// putFirst moves name to the front of list when it is there.
+func putFirst(list []string, name string) []string {
+	if name == "" {
+		return list
+	}
+
+	for i, s := range list {
+		if strings.EqualFold(s, name) {
+			out := make([]string, 0, len(list))
+			out = append(out, s)
+			out = append(out, list[:i]...)
+
+			return append(out, list[i+1:]...)
+		}
+	}
+
+	return list
 }
 
 func (ingresCatalog) Objects(ctx context.Context, db Querier, schema string) ([]Object, error) {
@@ -283,7 +312,14 @@ WHERE tabschema NOT LIKE 'SYS%' AND type IN ('T', 'V') ORDER BY 1`)
 	}
 	defer func() { _ = rows.Close() }()
 
-	return scanStrings(rows)
+	list, err := scanStrings(rows)
+	if err != nil {
+		return nil, err
+	}
+
+	current, _ := resolveOne(ctx, db, `SELECT TRIM(CURRENT SCHEMA) FROM sysibm.sysdummy1`)
+
+	return putFirst(list, current), nil
 }
 
 func (db2Catalog) Objects(ctx context.Context, db Querier, schema string) ([]Object, error) {

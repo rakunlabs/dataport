@@ -110,17 +110,16 @@
     },
   };
 
-  // The schema names without one are looked for in: the database's usual
-  // one when the connection has it, else the first listed, which the
-  // server puts first for the current schema.
+  // The schema names without one are looked for in: the first listed, which
+  // the server puts first for the session's current schema, else the
+  // database's usual one.
   function defaultSchema(): string {
     const list = ws.schemas[tab.connectionId]?.items ?? [];
-    const db = conn?.database ?? '';
-    for (const s of [...defaultSchemas(conn?.db_type ?? ''), db]) {
-      const m = s && matchName(list, s);
-      if (m) return m;
+    if (list.length) return list[0];
+    for (const s of [...defaultSchemas(conn?.db_type ?? ''), conn?.database ?? '']) {
+      if (s) return s;
     }
-    return list[0] ?? '';
+    return '';
   }
 
   function matchName(list: string[], name: string): string | undefined {

@@ -328,7 +328,7 @@ ORDER BY nspname = 'public' DESC, nspname`)
 	}
 	defer func() { _ = rows.Close() }()
 
-	return scanStrings(rows)
+	return currentFirst(ctx, db, rows, `SELECT current_schema()`)
 }
 
 func (postgresDriver) Objects(ctx context.Context, db Querier, schema string) ([]Object, error) {
