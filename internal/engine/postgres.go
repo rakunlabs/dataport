@@ -46,6 +46,16 @@ func (postgresDriver) Open(c *store.Connection, password string) (*sql.DB, error
 	q.Set("sslmode", optionOr(c.Options, "sslmode", "prefer"))
 	q.Set("connect_timeout", optionOr(c.Options, "connect_timeout", "10"))
 	q.Set("application_name", "dataport")
+
+	params, err := extraParams(c.Options, paramDeny["postgres"]...)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, p := range params {
+		q.Set(p[0], p[1])
+	}
+
 	u.RawQuery = q.Encode()
 
 	cfg, err := pgx.ParseConfig(u.String())

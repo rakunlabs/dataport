@@ -7,10 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/sijms/go-ora/v2/configurations"
 
 	"github.com/rakunlabs/dataport/internal/store"
 )
@@ -59,6 +62,65 @@ func TestODBCConnString(t *testing.T) {
 
 	if got := odbcConnString("DSN=x", "", "a}b c"); got != "DSN=x;PWD={a}}b c}" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestExtraParams(t *testing.T) {
+	c := &store.Connection{DBType: "postgres", Options: map[string]string{"params": "application_name = reporting\n# note\ntarget_session_attrs=read-write&search_path=app,public"}}
+	if err := CheckConnection(&store.Connection{DBType: c.DBType, Host: "h", Options: c.Options}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := extraParams(c.Options, paramDeny["postgres"]...)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := [][2]string{{"application_name", "reporting"}, {"target_session_attrs", "read-write"}, {"search_path", "app,public"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+
+	for typ, params := range map[string]string{"postgres": "Host=evil", "mssql": "server=evil", "mssql ": "Data Source=evil", "mysql": "time_zone='+03:00'", "postgres ": "noequals", "oracle": "a=b"} {
+		if err := CheckConnection(&store.Connection{DBType: strings.TrimSpace(typ), Host: "h", Options: map[string]string{"params": params}}); err == nil {
+			t.Fatalf("%s %q passed the check", typ, params)
+		}
+	}
+}
+
+func TestOracleDescriptor(t *testing.T) {
+	const desc = "(DESCRIPTION=(LOAD_BALANCE=on)(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCP)(HOST=db1.example.com)(PORT=1521))" +
+		"(ADDRESS=(PROTOCOL=TCP)(HOST=db2.example.com)(PORT=1522)))(CONNECT_DATA=(SERVICE_NAME=app.example.com)))"
+
+	for _, raw := range []string{desc, "APP =\n  " + desc + "\n", "jdbc:oracle:thin:@" + desc} {
+		if got := oracleDescriptor(raw); got != desc {
+			t.Fatalf("oracleDescriptor(%q) = %q", raw, got)
+		}
+	}
+
+	c := &store.Connection{DBType: "oracle", Options: map[string]string{"descriptor": desc, "sid": "X"}}
+	if err := CheckConnection(c); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+
+	cfg, err := configurations.ParseConfig(oracleDescriptorURL(desc, "me", "p@ss/w,rd", map[string]string{"SID": "X", "PROGRAM": "dataport"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(cfg.Servers) != 2 || cfg.Servers[1].Addr != "db2.example.com" || cfg.Servers[1].Port != 1522 {
+		t.Fatalf("servers: %+v", cfg.Servers)
+	}
+
+	if cfg.ServiceName != "app.example.com" || cfg.SID != "" || cfg.Password != "p@ss/w,rd" || cfg.UserID != "me" {
+		t.Fatalf("config: service %q sid %q user %q", cfg.ServiceName, cfg.SID, cfg.UserID)
+	}
+
+	for _, bad := range []string{"db.example.com:1521/app", "(DESCRIPTION=(ADDRESS=(HOST=x)"} {
+		c.Options["descriptor"] = bad
+		if err := CheckConnection(c); err == nil {
+			t.Fatalf("%q passed the check", bad)
+		}
 	}
 }
 

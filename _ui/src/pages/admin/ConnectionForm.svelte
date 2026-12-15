@@ -91,8 +91,24 @@
   let proxyOpen = $state(!!c?.proxy);
   // svelte-ignore state_referenced_locally
   let limitsOpen = $state(Object.values(c?.limits ?? {}).some(Boolean));
+  // An Oracle connection names its servers by host and port, or by a full
+  // connect descriptor as in tnsnames.ora.
+  // svelte-ignore state_referenced_locally
+  let useDescriptor = $state(!!c?.options?.descriptor);
 
-  const canTest = $derived(target === 'file' ? !!form.database : target === 'dsn' ? !!form.options.dsn : !!form.host);
+  function setDescriptor(on: boolean) {
+    useDescriptor = on;
+    if (on) {
+      form.host = '';
+      form.port = '';
+      form.database = '';
+      delete form.options.sid;
+    } else delete form.options.descriptor;
+  }
+
+  const canTest = $derived(
+    target === 'file' ? !!form.database : target === 'dsn' ? !!form.options.dsn : !!form.host || (useDescriptor && !!form.options.descriptor),
+  );
 
   function choose() {
     // Options of another database type do not apply.
@@ -187,6 +203,32 @@
         <input id="c-desc" class="input" bind:value={form.description} />
       </div>
       {#if target === 'network'}
+        {#if form.db_type === 'oracle'}
+          <div class="col-span-6 flex gap-1 text-xs">
+            {#each [false, true] as on (on)}
+              <button
+                type="button"
+                class="rounded-md border px-2.5 py-1 {useDescriptor === on ? 'border-accent bg-accent-soft' : 'border-line hover:bg-hover'}"
+                aria-pressed={useDescriptor === on}
+                onclick={() => setDescriptor(on)}>{on ? t('admin.conn.byDescriptor') : t('admin.conn.byHost')}</button
+              >
+            {/each}
+          </div>
+        {/if}
+        {#if useDescriptor && form.db_type === 'oracle'}
+          <div class="col-span-6">
+            <label class="label" for="c-descriptor">{t('admin.conn.descriptor')}</label>
+            <textarea
+              id="c-descriptor"
+              class="input min-h-24 font-mono text-xs"
+              bind:value={form.options.descriptor}
+              required
+              spellcheck="false"
+              placeholder="(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCP)(HOST=db1)(PORT=1521))(ADDRESS=(PROTOCOL=TCP)(HOST=db2)(PORT=1521)))(CONNECT_DATA=(SERVICE_NAME=app)))"
+            ></textarea>
+            <p class="hint mt-1">{t('admin.conn.descriptorHint')}</p>
+          </div>
+        {:else}
         <div class="col-span-4">
           <label class="label" for="c-host">{t('admin.conn.host')}</label>
           <input id="c-host" class="input font-mono" bind:value={form.host} required placeholder="db.internal" />
@@ -203,6 +245,24 @@
           <div class="col-span-2">
             <label class="label" for="c-sid">SID <span class="font-normal text-faint">{t('admin.conn.sidHint')}</span></label>
             <input id="c-sid" class="input font-mono" bind:value={form.options.sid} />
+          </div>
+        {/if}
+        {/if}
+        {#if driver?.params}
+          <div class="col-span-6">
+            <label class="label" for="c-params">{t('admin.conn.params')} <span class="font-normal text-faint">{t('admin.conn.optional')}</span></label>
+            <textarea
+              id="c-params"
+              class="input min-h-16 font-mono text-xs"
+              bind:value={form.options.params}
+              spellcheck="false"
+              placeholder={form.db_type === 'postgres'
+                ? 'application_name=reporting\ntarget_session_attrs=read-write\nsearch_path=app,public'
+                : form.db_type === 'mssql'
+                  ? 'app name=reporting\nApplicationIntent=ReadOnly\nconnection timeout=30'
+                  : "sql_mode='ANSI_QUOTES'\nwait_timeout=600"}
+            ></textarea>
+            <p class="hint mt-1">{form.db_type === 'mysql' || form.db_type === 'mariadb' ? t('admin.conn.paramsHintMysql') : t('admin.conn.paramsHint')}</p>
           </div>
         {/if}
       {:else if target === 'file'}

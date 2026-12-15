@@ -104,6 +104,8 @@ export interface DriverInfo {
   available: boolean;
   // Set when the database can be reached through a SOCKS5 proxy.
   proxy?: boolean;
+  // Set when extra driver parameters can be given in the "params" option.
+  params?: boolean;
 }
 
 export interface DriverList {

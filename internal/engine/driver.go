@@ -162,9 +162,13 @@ func CheckConnection(c *store.Connection) error {
 			return errors.New("connection string is required")
 		}
 	default:
-		if strings.TrimSpace(c.Host) == "" {
+		if strings.TrimSpace(c.Host) == "" && !hostOptional(d, c) {
 			return errors.New("host is required")
 		}
+	}
+
+	if err := checkParams(c); err != nil {
+		return err
 	}
 
 	if cc, ok := d.(ConnectionChecker); ok {
@@ -172,6 +176,18 @@ func CheckConnection(c *store.Connection) error {
 	}
 
 	return nil
+}
+
+// HostOptional is implemented by network drivers that can take their
+// servers from another setting, such as an Oracle connect descriptor.
+type HostOptional interface {
+	HostOptional(c *store.Connection) bool
+}
+
+func hostOptional(d Driver, c *store.Connection) bool {
+	h, ok := d.(HostOptional)
+
+	return ok && h.HostOptional(c)
 }
 
 type DriverInfo struct {
@@ -186,6 +202,8 @@ type DriverInfo struct {
 	Available bool `json:"available"`
 	// Proxy is set when the database can be reached through a SOCKS5 proxy.
 	Proxy bool `json:"proxy"`
+	// Params is set when the "params" option takes extra driver parameters.
+	Params bool `json:"params"`
 }
 
 // Availability is implemented by drivers that may be missing from a build.
@@ -215,7 +233,7 @@ func Drivers() []DriverInfo {
 }
 
 func Info(d Driver) DriverInfo {
-	return DriverInfo{Type: d.Type(), DefaultPort: d.DefaultPort(), Target: target(d), Transactional: transactional(d), Available: available(d), Proxy: SupportsProxy(d.Type())}
+	return DriverInfo{Type: d.Type(), DefaultPort: d.DefaultPort(), Target: target(d), Transactional: transactional(d), Available: available(d), Proxy: SupportsProxy(d.Type()), Params: paramDeny[d.Type()] != nil}
 }
 
 // Editable reports whether rows of the database can be edited in the grid.

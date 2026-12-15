@@ -456,7 +456,8 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request, check fu
 
 func sameTarget(a, b *store.Connection) bool {
 	return a.DBType == b.DBType && strings.EqualFold(strings.TrimSpace(a.Host), strings.TrimSpace(b.Host)) &&
-		a.Port == b.Port && a.Username == b.Username && a.Options["dsn"] == b.Options["dsn"]
+		a.Port == b.Port && a.Username == b.Username && a.Options["dsn"] == b.Options["dsn"] &&
+		a.Options["descriptor"] == b.Options["descriptor"] && a.Options["params"] == b.Options["params"]
 }
 
 // proxyMask stands for the stored proxy password in the form, as the

@@ -46,6 +46,15 @@ func (d mysqlDriver) Open(c *store.Connection, password string) (*sql.DB, error)
 	// The driver reads and writes times as UTC; the session must agree, or
 	// TIMESTAMP columns are shifted by the server's own zone.
 	cfg.Params = map[string]string{"time_zone": "'+00:00'"}
+
+	params, err := extraParams(c.Options, paramDeny[d.kind]...)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, p := range params {
+		cfg.Params[p[0]] = p[1]
+	}
 	cfg.Timeout = 10 * time.Second
 	cfg.Collation = "utf8mb4_general_ci"
 	// One statement per call; see the note on the PostgreSQL exec mode.

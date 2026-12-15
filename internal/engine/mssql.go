@@ -50,6 +50,15 @@ func (mssqlDriver) Open(c *store.Connection, password string) (*sql.DB, error) {
 		q.Set("database", c.Database)
 	}
 
+	params, err := extraParams(c.Options, paramDeny["mssql"]...)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, p := range params {
+		q.Set(p[0], p[1])
+	}
+
 	u := url.URL{
 		Scheme:   "sqlserver",
 		User:     url.UserPassword(c.Username, password),

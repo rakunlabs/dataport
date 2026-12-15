@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +22,8 @@ func init() {
 
 // oracleDriver uses go-ora, a pure Go client: no Instant Client is needed.
 // The connection's database field is the service name; the "sid" option
-// connects by SID instead.
+// connects by SID instead. The "descriptor" option takes a full connect
+// descriptor, as in tnsnames.ora, in place of host, port and service.
 //
 // Oracle has no read-only transaction the driver can start, so a read-only
 // run is SET TRANSACTION READ ONLY, which Oracle enforces, and is always
@@ -63,12 +65,88 @@ func (oracleDriver) Open(c *store.Connection, password string) (*sql.DB, error) 
 		return nil, err
 	}
 
-	connector := goora.NewConnector(goora.BuildUrl(c.Host, port, service, c.Username, password, opts)).(*goora.OracleConnector)
+	dsn := goora.BuildUrl(c.Host, port, service, c.Username, password, opts)
+	if desc := oracleDescriptor(c.Options["descriptor"]); desc != "" {
+		dsn = oracleDescriptorURL(desc, c.Username, password, opts)
+	}
+
+	connector := goora.NewConnector(dsn).(*goora.OracleConnector)
 	if dial != nil {
 		connector.Dialer(dialFunc(dial))
 	}
 
 	return sql.OpenDB(connector), nil
+}
+
+// HostOptional reports that a connect descriptor names the servers itself.
+func (oracleDriver) HostOptional(c *store.Connection) bool {
+	return oracleDescriptor(c.Options["descriptor"]) != ""
+}
+
+func (oracleDriver) CheckConnection(c *store.Connection) error {
+	desc := oracleDescriptor(c.Options["descriptor"])
+	if desc == "" {
+		return nil
+	}
+
+	if !strings.HasPrefix(desc, "(") || !strings.Contains(strings.ToUpper(desc), "ADDRESS") {
+		return errors.New("connect descriptor must look like (DESCRIPTION=(ADDRESS=...)(CONNECT_DATA=...))")
+	}
+
+	depth := 0
+	for _, r := range desc {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+
+		if depth < 0 {
+			break
+		}
+	}
+
+	if depth != 0 {
+		return errors.New("connect descriptor has unbalanced parentheses")
+	}
+
+	return nil
+}
+
+// oracleDescriptor trims what is often pasted around a connect descriptor:
+// a JDBC prefix or the alias of a tnsnames.ora entry, and line breaks.
+func oracleDescriptor(raw string) string {
+	s := strings.Join(strings.Fields(raw), " ")
+	if s == "" {
+		return ""
+	}
+
+	if i := strings.Index(s, "("); i > 0 {
+		prefix := strings.TrimSpace(s[:i])
+		if strings.HasPrefix(strings.ToLower(prefix), "jdbc:oracle:") || strings.HasSuffix(prefix, "=") || strings.HasSuffix(prefix, "@") {
+			s = s[i:]
+		}
+	}
+
+	return s
+}
+
+// oracleDescriptorURL is goora.BuildJDBC without its splitting of option
+// values at commas, which would cut a descriptor apart.
+func oracleDescriptorURL(desc, user, password string, opts map[string]string) string {
+	q := url.Values{}
+	for k, v := range opts {
+		if k != "SID" {
+			q.Set(k, v)
+		}
+	}
+
+	q.Set("connStr", desc)
+
+	u := url.URL{Scheme: "oracle", User: url.UserPassword(user, password), Host: ":0", Path: "/", RawQuery: q.Encode()}
+
+	return u.String()
 }
 
 func (oracleDriver) BackendID(context.Context, *sql.Conn) (string, error) { return "", nil }
