@@ -74,6 +74,34 @@ export const getNotebookAccess = (id: string) => api.get<NotebookAccess[]>(`/not
 export const setNotebookAccess = (id: string, access: NotebookAccess[]) => api.put<NotebookAccess[]>(`/notebooks/${id}/access`, access);
 export const getNotebookSubjects = (id: string) => api.get<NotebookSubject[]>(`/notebooks/${id}/subjects`);
 
+export interface NotebookSchedule {
+  id: string;
+  notebook_id: string;
+  user_id: string;
+  name: string;
+  cron_spec: string;
+  enabled: boolean;
+  published: boolean;
+  inputs: Record<string, unknown>;
+  last_run_id: string;
+  last_run_at: number;
+  last_error: string;
+  last_run_status: string;
+  next_run: number;
+  notebook_name: string;
+  notebook_path: string;
+  username: string;
+  created_at: number;
+  updated_at: number;
+}
+export interface NotebookScheduleRequest { notebook_id: string; name: string; cron_spec: string; enabled: boolean; published: boolean; inputs: Record<string, unknown> }
+
+export const listNotebookSchedules = () => api.get<NotebookSchedule[]>('/notebook-schedules');
+export const createNotebookSchedule = (body: NotebookScheduleRequest) => api.post<NotebookSchedule>('/notebook-schedules', body);
+export const updateNotebookSchedule = (id: string, body: NotebookScheduleRequest) => api.put<NotebookSchedule>(`/notebook-schedules/${id}`, body);
+export const deleteNotebookSchedule = (id: string) => api.del(`/notebook-schedules/${id}`);
+export const runNotebookSchedule = (id: string) => api.post<NotebookSchedule>(`/notebook-schedules/${id}/run`);
+
 export function newCell(connectionId = '', index = 1, sql = ''): NotebookCell {
   return { id: crypto.randomUUID(), path: `cell${index}`, description: '', connection_id: connectionId, sql: sql || 'SELECT 1;', enabled: true, output: true, collapsed: false, template: false, write: false, max_rows: 0, dependencies: [] };
 }

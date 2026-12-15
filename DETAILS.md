@@ -769,6 +769,32 @@ resumed after a crash. Completed history is kept for 14 days. All replicas
 need the same store and secret key. A cancellation stops further work; it
 does not undo already committed cells.
 
+### Schedules
+
+**Notebooks → Schedules** lists cron schedules in one table: name, notebook,
+cron expression, version, next and last run. A notebook may have several
+schedules, e.g. hourly with one set of parameter values and nightly with
+another. Anyone who may run a notebook can schedule it; users see their own
+schedules and administrators see all of them, with the user each one runs as.
+
+A schedule runs the notebook in the background as the user who saved it,
+with that user's access at run time. It runs the published snapshot, or the
+saved draft when *Run the published version* is off, with the stored
+parameter values (a JSON object). Expressions are the same as the
+documentation schedule's (`0 6 * * *`, `@hourly`,
+`CRON_TZ=Europe/Istanbul 0 3 * * 1-5`; minimum interval one minute).
+Nobody is there to confirm, so production writes and UPDATE or DELETE
+without WHERE are refused, as on published endpoints. Runs appear in the
+notebook's run history with source `schedule`; results are not kept, so use
+a transfer cell to store them. **Run now** starts a schedule outside its
+times.
+
+Each scheduled time runs once across replicas: the replica that claims it in
+the store runs it. A time missed while every replica was down runs once when
+one comes back. A new, changed or re-enabled schedule starts from its next
+time. A run that cannot start (notebook not published, access revoked, too
+many runs) shows its reason in *Last run*. Deleting a notebook deletes its
+schedules.
 ### Transfer cells
 
 Enable **Transfer SQL result** to stream a cell's read-only source query into

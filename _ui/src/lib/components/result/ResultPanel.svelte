@@ -179,7 +179,7 @@
     if (!canWrite || current?.kind !== 'rows' || current.pending || current.error) return null;
     const found = sourceTable(current.statement, queryConn?.db_type ?? '');
     if (!found) return null;
-    const schemas = found.schema ? [found.schema] : [...defaultSchemas(queryConn?.db_type ?? ''), ...(ws.schemas[tab.connectionId]?.items ?? [])];
+    const schemas = found.schema ? [found.schema] : [...(ws.schemas[tab.connectionId]?.items ?? []).slice(0, 1), ...defaultSchemas(queryConn?.db_type ?? ''), ...(ws.schemas[tab.connectionId]?.items ?? [])];
     return { ...found, candidates: [...new Set(schemas)] };
   });
 
