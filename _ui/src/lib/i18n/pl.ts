@@ -518,6 +518,18 @@ const pl: Messages = {
     ddl: 'Instrukcje zmieniające schemat:',
     run: 'Wykonaj na produkcji',
   },
+  running: {
+    title: 'Uruchomione',
+    queries: 'Uruchomione zapytania',
+    transactions: 'Otwarte transakcje',
+    none: 'Nic nie jest uruchomione.',
+    stop: 'Zatrzymaj',
+    stopped: 'Zażądano zatrzymania',
+    goToTab: 'Przejdź do karty',
+    rollback: 'Wycofaj',
+    rollbackConfirm: 'Wycofać tę transakcję i jej {count} instrukcji?',
+    txInfo: '{count} instrukcji · bezczynna {idle}',
+  },
   panel: {
     noQueries: 'Brak zapytań.',
     noSaved: 'Brak zapisanych zapytań. Naciśnij Ctrl+S w edytorze, aby je zapisać.',

@@ -518,6 +518,18 @@ const nl: Messages = {
     ddl: 'Statements die het schema wijzigen:',
     run: 'Uitvoeren op productie',
   },
+  running: {
+    title: 'Lopend',
+    queries: 'Lopende queries',
+    transactions: 'Open transacties',
+    none: 'Er loopt niets.',
+    stop: 'Stoppen',
+    stopped: 'Stoppen gevraagd',
+    goToTab: 'Naar tabblad',
+    rollback: 'Terugdraaien',
+    rollbackConfirm: 'Deze transactie en de {count} statements terugdraaien?',
+    txInfo: '{count} statements · {idle} inactief',
+  },
   panel: {
     noQueries: "Nog geen query's.",
     noSaved: "Geen opgeslagen query's. Druk op Ctrl+S in een editor om er een op te slaan.",

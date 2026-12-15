@@ -539,6 +539,18 @@ const en = {
     ddl: 'Statements that change the schema:',
     run: 'Run on production',
   },
+  running: {
+    title: 'Running',
+    queries: 'Running queries',
+    transactions: 'Open transactions',
+    none: 'Nothing is running.',
+    stop: 'Stop',
+    stopped: 'Stop requested',
+    goToTab: 'Go to tab',
+    rollback: 'Roll back',
+    rollbackConfirm: 'Roll back this transaction and its {count} statement? | Roll back this transaction and its {count} statements?',
+    txInfo: '{count} statement · idle {idle} | {count} statements · idle {idle}',
+  },
   panel: {
     noQueries: 'No queries yet.',
     noSaved: 'No saved queries. Press Ctrl+S in an editor to save one.',

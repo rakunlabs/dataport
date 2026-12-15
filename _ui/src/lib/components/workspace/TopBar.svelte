@@ -1,6 +1,6 @@
 <script lang="ts">
   import { link } from 'svelte-spa-router';
-  import { FilePlus2, History, Bookmark, Moon, Sun, Monitor, Settings, LogOut, KeyRound, ChevronDown, Bot, NotebookPen, BookOpen, Sparkles } from '@lucide/svelte';
+  import { FilePlus2, History, Bookmark, Moon, Sun, Monitor, Settings, LogOut, KeyRound, ChevronDown, Bot, NotebookPen, BookOpen, Sparkles, Activity } from '@lucide/svelte';
   import { assistant, assistantAvailable, toggleAssistant } from '@/lib/stores/assistant.svelte';
   import Logo from '@/lib/components/ui/Logo.svelte';
   import { logout, session } from '@/lib/stores/session.svelte';
@@ -27,7 +27,7 @@
     if (conn) openQueryTab(conn);
   }
 
-  function togglePanel(p: 'history' | 'saved') {
+  function togglePanel(p: 'history' | 'saved' | 'running') {
     ws.rightPanel = ws.rightPanel === p ? '' : p;
   }
 </script>
@@ -78,6 +78,16 @@
       {#if assistant.busy && (!assistant.open || assistant.minimized)}<span class="absolute top-1 right-1 size-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true"></span>{/if}
     </button>
   {/if}
+  <button
+    class="icon-btn"
+    aria-pressed={ws.rightPanel === 'running'}
+    class:bg-active={ws.rightPanel === 'running'}
+    onclick={() => togglePanel('running')}
+    title={t('running.title')}
+    aria-label={t('running.title')}
+  >
+    <Activity size={15} />
+  </button>
   <button
     class="icon-btn"
     aria-pressed={ws.rightPanel === 'history'}

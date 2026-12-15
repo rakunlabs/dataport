@@ -518,6 +518,18 @@ const de: Messages = {
     ddl: 'Anweisungen, die das Schema ändern:',
     run: 'In Produktion ausführen',
   },
+  running: {
+    title: 'Laufend',
+    queries: 'Laufende Abfragen',
+    transactions: 'Offene Transaktionen',
+    none: 'Nichts läuft.',
+    stop: 'Stoppen',
+    stopped: 'Stopp angefordert',
+    goToTab: 'Zum Tab',
+    rollback: 'Zurückrollen',
+    rollbackConfirm: 'Diese Transaktion mit {count} Anweisungen zurückrollen?',
+    txInfo: '{count} Anweisungen · {idle} untätig',
+  },
   panel: {
     noQueries: 'Noch keine Abfragen.',
     noSaved: 'Keine gespeicherten Abfragen. Drücken Sie Ctrl+S in einem Editor, um eine zu speichern.',

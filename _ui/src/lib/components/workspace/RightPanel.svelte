@@ -8,6 +8,9 @@
   import { errorMessage, toast } from '@/lib/stores/toast.svelte';
   import { formatDuration, formatTime } from '@/lib/helper/format';
   import DbIcon from '@/lib/components/ui/DbIcon.svelte';
+  import RunningPanel from '@/lib/components/workspace/RunningPanel.svelte';
+
+  let running = $state<RunningPanel>();
 
   let history = $state<QueryLog[]>([]);
   let search = $state('');
@@ -59,9 +62,11 @@
 
 <aside class="flex h-full flex-col bg-panel">
   <div class="pane-head items-center gap-1 pr-1.5 pl-3">
-    <span class="pane-title flex-1">{ws.rightPanel === 'history' ? t('app.history') : t('app.saved')}</span>
+    <span class="pane-title flex-1">{ws.rightPanel === 'history' ? t('app.history') : ws.rightPanel === 'running' ? t('running.title') : t('app.saved')}</span>
     {#if ws.rightPanel === 'history'}
       <button class="icon-btn size-6" onclick={loadHistory} aria-label={t('common.refresh')}><RefreshCw size={13} class={loading ? 'animate-spin' : ''} /></button>
+    {:else if ws.rightPanel === 'running'}
+      <button class="icon-btn size-6" onclick={() => running?.refresh()} aria-label={t('common.refresh')}><RefreshCw size={13} /></button>
     {/if}
     <button class="icon-btn size-6" onclick={() => (ws.rightPanel = '')} aria-label={t('common.close')}><X size={14} /></button>
   </div>
@@ -69,12 +74,14 @@
   <div class="p-1.5">
     <div class="relative">
       <Search size={13} class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-faint" />
-      <input class="input h-[26px] pl-7 text-xs" placeholder={t('common.search')} bind:value={search} oninput={onsearch} />
+      <input class="input h-[26px] pl-7 text-xs" placeholder={t('common.search')} bind:value={search} oninput={() => ws.rightPanel === 'history' && onsearch()} />
     </div>
   </div>
 
   <div class="min-h-0 flex-1 overflow-auto">
-    {#if ws.rightPanel === 'history'}
+    {#if ws.rightPanel === 'running'}
+      <RunningPanel bind:this={running} {search} />
+    {:else if ws.rightPanel === 'history'}
       {#each history as l (l.id)}
         <button class="block w-full border-b border-line-soft px-3 py-2 text-left hover:bg-hover" onclick={() => openLog(l)} title={t('panel.openInTab')}>
           <div class="mb-1 flex items-center gap-1.5 text-xs text-muted">

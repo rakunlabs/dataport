@@ -146,7 +146,7 @@ func (m *Manager) Explain(ctx context.Context, c *store.Connection, password str
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer m.track(ExecRequest{QueryID: req.QueryID, UserID: req.UserID}, c, cancel)()
+	defer m.track(ExecRequest{QueryID: req.QueryID, UserID: req.UserID, SQL: req.SQL, Source: "explain"}, c, cancel)()
 
 	out := &ExplainResult{Format: req.Options.Format, Analyzed: req.Options.Analyze}
 	if out.Format == "" {

@@ -518,6 +518,18 @@ const fr: Messages = {
     ddl: 'Instructions qui modifient le schéma :',
     run: 'Exécuter en production',
   },
+  running: {
+    title: 'En cours',
+    queries: 'Requêtes en cours',
+    transactions: 'Transactions ouvertes',
+    none: 'Rien n\'est en cours.',
+    stop: 'Arrêter',
+    stopped: 'Arrêt demandé',
+    goToTab: 'Aller à l\'onglet',
+    rollback: 'Annuler',
+    rollbackConfirm: 'Annuler cette transaction et ses {count} instructions ?',
+    txInfo: '{count} instructions · inactive {idle}',
+  },
   panel: {
     noQueries: 'Aucune requête pour le moment.',
     noSaved: 'Aucune requête enregistrée. Appuyez sur Ctrl+S dans un éditeur pour en enregistrer une.',

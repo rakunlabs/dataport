@@ -518,6 +518,18 @@ const ja: Messages = {
     ddl: 'スキーマを変更する文：',
     run: '本番環境で実行',
   },
+  running: {
+    title: '実行中',
+    queries: '実行中のクエリ',
+    transactions: '開いているトランザクション',
+    none: '実行中のものはありません。',
+    stop: '停止',
+    stopped: '停止を要求しました',
+    goToTab: 'タブへ移動',
+    rollback: 'ロールバック',
+    rollbackConfirm: 'このトランザクションと {count} 個の文をロールバックしますか？',
+    txInfo: '{count} 文 · アイドル {idle}',
+  },
   panel: {
     noQueries: 'まだクエリはありません。',
     noSaved: '保存済みのクエリはありません。エディターで Ctrl+S を押すと保存できます。',

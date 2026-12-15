@@ -144,6 +144,7 @@ func newRouter(t Transport, m *engine.Manager, ci *crypto.Cipher, name string) *
 	t.HandleRequest(typeCall, r.handleCall)
 	t.HandleRequest(typeCancel, r.handleCancel)
 	t.HandleRequest(typeTxs, r.handleTxs)
+	t.HandleRequest(typeRuns, r.handleRuns)
 	t.HandleRequest(typeEndTx, r.handleEndTx)
 	t.HandleRequest(typeRelease, r.handleRelease)
 	t.HandleMessage(typeAbort, r.handleAbort)

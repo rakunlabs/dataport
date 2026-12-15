@@ -33,6 +33,7 @@ type Engine interface {
 	Cancel(ctx context.Context, userID, queryID string) bool
 	EndTx(ctx context.Context, userID, txID, connID string, commit bool) (*engine.TxEnd, error)
 	Txs(ctx context.Context, userID string) []engine.TxInfo
+	Runs(ctx context.Context, userID string) []engine.RunInfo
 
 	PreviewEdits(ctx context.Context, c *store.Connection, password string, req engine.EditRequest) ([]string, error)
 	ApplyEdits(ctx context.Context, c *store.Connection, password string, req engine.EditRequest) (*engine.EditResult, error)

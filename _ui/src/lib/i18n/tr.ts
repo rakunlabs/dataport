@@ -541,6 +541,18 @@ const tr: Messages = {
     ddl: 'Şemayı değiştiren ifadeler:',
     run: 'Canlı ortamda çalıştır',
   },
+  running: {
+    title: 'Çalışanlar',
+    queries: 'Çalışan sorgular',
+    transactions: 'Açık transaction\'lar',
+    none: 'Çalışan bir şey yok.',
+    stop: 'Durdur',
+    stopped: 'Durdurma istendi',
+    goToTab: 'Sekmeye git',
+    rollback: 'Geri al',
+    rollbackConfirm: 'Bu transaction ve içindeki {count} komut geri alınsın mı?',
+    txInfo: '{count} komut · {idle} boşta',
+  },
   panel: {
     noQueries: 'Henüz sorgu yok.',
     noSaved: 'Kayıtlı sorgu yok. Kaydetmek için editörde Ctrl+S kullanın.',

@@ -172,6 +172,7 @@ func New(cfg *config.Config, st *store.Store, au *auth.Auth, ci *crypto.Cipher, 
 	user.POST("/connections/{id}/generate/preview", s.generatePreview)
 	user.POST("/connections/{id}/edits", s.applyEdits)
 	user.POST("/connections/{id}/edits/preview", s.previewEdits)
+	user.GET("/queries", s.listRuns)
 	user.POST("/queries/{queryID}/cancel", s.cancelQuery)
 	user.POST("/connections/{id}/tx", s.endTx)
 	user.GET("/tx", s.listTxs)

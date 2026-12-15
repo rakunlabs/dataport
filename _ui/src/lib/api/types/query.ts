@@ -84,6 +84,15 @@ export interface TxInfo {
   statements: number;
 }
 
+// RunInfo is a request of the user still running, on any replica.
+export interface RunInfo {
+  query_id: string;
+  connection_id: string;
+  sql: string;
+  source?: string;
+  started_at: number;
+}
+
 export interface QueryLog {
   id: string;
   user_id: string;

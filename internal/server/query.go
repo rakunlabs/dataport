@@ -149,9 +149,16 @@ func (s *Server) execute(ctx context.Context, user *store.User, g *store.Grant, 
 		maxRows = in.MaxRows
 	}
 
+	// Every run gets an id, so the user can find and stop it in the list of
+	// running requests, also runs from MCP clients.
+	queryID := in.QueryID
+	if queryID == "" {
+		queryID = store.NewID()
+	}
+
 	result, err := s.engine.Execute(ctx, c, password, engine.ExecRequest{
 		Args:       in.Args,
-		QueryID:    in.QueryID,
+		QueryID:    queryID,
 		UserID:     user.ID,
 		SQL:        in.SQL,
 		ReadOnly:   readOnly,
@@ -159,6 +166,7 @@ func (s *Server) execute(ctx context.Context, user *store.User, g *store.Grant, 
 		Timeout:    s.runTimeout(c, in.TimeoutSec),
 		TxID:       in.TxID,
 		TxContinue: in.TxContinue,
+		Source:     in.Source,
 	})
 
 	// Passwords of CREATE USER and the like stay out of the log.
@@ -299,4 +307,9 @@ func (s *Server) endTx(w http.ResponseWriter, r *http.Request) {
 // learns which of its tabs still have one.
 func (s *Server) listTxs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.engine.Txs(r.Context(), currentUser(r).ID))
+}
+
+// listRuns lists the user's requests still running, on every replica.
+func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.engine.Runs(r.Context(), currentUser(r).ID))
 }

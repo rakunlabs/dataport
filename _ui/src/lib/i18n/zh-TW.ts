@@ -518,6 +518,18 @@ const zhTW: Messages = {
     ddl: '變更結構描述的陳述式：',
     run: '在正式環境執行',
   },
+  running: {
+    title: '執行中',
+    queries: '執行中的查詢',
+    transactions: '未結束的交易',
+    none: '沒有正在執行的項目。',
+    stop: '停止',
+    stopped: '已要求停止',
+    goToTab: '前往分頁',
+    rollback: '復原',
+    rollbackConfirm: '復原此交易及其 {count} 個陳述式？',
+    txInfo: '{count} 個陳述式 · 閒置 {idle}',
+  },
   panel: {
     noQueries: '尚無查詢。',
     noSaved: '沒有已儲存的查詢。在編輯器中按 Ctrl+S 即可儲存。',

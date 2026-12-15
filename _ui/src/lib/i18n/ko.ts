@@ -518,6 +518,18 @@ const ko: Messages = {
     ddl: '스키마를 변경하는 문장:',
     run: '운영 환경에서 실행',
   },
+  running: {
+    title: '실행 중',
+    queries: '실행 중인 쿼리',
+    transactions: '열린 트랜잭션',
+    none: '실행 중인 항목이 없습니다.',
+    stop: '중지',
+    stopped: '중지를 요청했습니다',
+    goToTab: '탭으로 이동',
+    rollback: '롤백',
+    rollbackConfirm: '이 트랜잭션과 {count}개 문을 롤백할까요?',
+    txInfo: '{count}개 문 · 유휴 {idle}',
+  },
   panel: {
     noQueries: '아직 쿼리가 없습니다.',
     noSaved: '저장된 쿼리가 없습니다. 편집기에서 Ctrl+S를 눌러 저장하세요.',

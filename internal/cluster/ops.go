@@ -748,6 +748,29 @@ func (r *Router) handleTxs(ctx context.Context, _ *net.UDPAddr, data []byte) []b
 	return b
 }
 
+// Runs lists the running requests of a user on every replica.
+func (r *Router) Runs(ctx context.Context, userID string) []engine.RunInfo {
+	out := r.Manager.Runs(ctx, userID)
+
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+
+	for _, a := range r.t.Broadcast(ctx, typeRuns, []byte(userID)) {
+		var list []engine.RunInfo
+		if decode(a.Data, &list) == nil {
+			out = append(out, list...)
+		}
+	}
+
+	return out
+}
+
+func (r *Router) handleRuns(ctx context.Context, _ *net.UDPAddr, data []byte) []byte {
+	b, _ := encode(r.Manager.Runs(ctx, string(data)))
+
+	return b
+}
+
 type endTxRequest struct {
 	UserID, TxID, ConnID string
 	Commit               bool

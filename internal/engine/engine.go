@@ -66,6 +66,9 @@ type ExecRequest struct {
 	// it open already, so a lost one is reported instead of replaced.
 	TxID       string
 	TxContinue bool
+	// Source names where the run came from (web, mcp, notebook), for the
+	// list of running requests.
+	Source string
 }
 
 type ExecResult struct {

@@ -27,6 +27,7 @@ const (
 	typeAbort      = "dataport.abort"
 	typeCancel     = "dataport.cancel"
 	typeTxs        = "dataport.txs"
+	typeRuns       = "dataport.runs"
 	typeEndTx      = "dataport.endtx"
 	typeForget     = "dataport.forget"
 	typeDisconnect = "dataport.disconnect"

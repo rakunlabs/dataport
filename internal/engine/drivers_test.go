@@ -163,6 +163,38 @@ INSERT INTO iitables VALUES ('ingres  ', 'orders  ', 'T', 'U'), ('$ingres', 'iir
 	}
 }
 
+func TestRuns(t *testing.T) {
+	m := NewManager(store.Limits{MaxOpen: 1}, time.Minute)
+	c := &store.Connection{ID: "c1", DBType: "postgres"}
+
+	stopped := false
+	done := m.track(ExecRequest{QueryID: "q1", UserID: "alice", SQL: "ALTER USER bob PASSWORD 'secret'", Source: "mcp"}, c, func() { stopped = true })
+	defer m.track(ExecRequest{QueryID: "q2", UserID: "bob", SQL: "SELECT 1"}, c, func() {})()
+
+	runs := m.Runs(context.Background(), "alice")
+	if len(runs) != 1 || runs[0].QueryID != "q1" || runs[0].ConnectionID != "c1" || runs[0].Source != "mcp" || runs[0].StartedAt == 0 {
+		t.Fatalf("runs %+v", runs)
+	}
+
+	if strings.Contains(runs[0].SQL, "secret") {
+		t.Fatalf("password listed: %q", runs[0].SQL)
+	}
+
+	if m.Cancel(context.Background(), "bob", "q1") || stopped {
+		t.Fatal("another user stopped the run")
+	}
+
+	if !m.Cancel(context.Background(), "alice", "q1") || !stopped {
+		t.Fatal("the run was not stopped")
+	}
+
+	done()
+
+	if runs := m.Runs(context.Background(), "alice"); len(runs) != 0 {
+		t.Fatalf("finished run still listed: %+v", runs)
+	}
+}
+
 func TestResolveFile(t *testing.T) {
 	root := t.TempDir()
 	data := filepath.Join(root, "data")

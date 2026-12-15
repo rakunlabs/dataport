@@ -125,7 +125,7 @@ func (m *Manager) Count(ctx context.Context, c *store.Connection, password strin
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer m.track(ExecRequest{QueryID: req.QueryID, UserID: req.UserID}, c, cancel)()
+	defer m.track(ExecRequest{QueryID: req.QueryID, UserID: req.UserID, SQL: req.SQL, Source: "count"}, c, cancel)()
 
 	out := &CountResult{SQL: q}
 

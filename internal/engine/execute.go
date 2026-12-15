@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +18,42 @@ import (
 type running struct {
 	cancel  context.CancelFunc
 	poolKey string
+	connID  string
+	sql     string
+	source  string
+	started time.Time
+}
+
+// RunInfo describes a request of a user that is still running.
+type RunInfo struct {
+	QueryID      string `json:"query_id"`
+	ConnectionID string `json:"connection_id"`
+	SQL          string `json:"sql"`
+	Source       string `json:"source,omitempty"`
+	StartedAt    int64  `json:"started_at"`
+}
+
+// runSQLMax keeps the listed statement short; the full one is in history.
+const runSQLMax = 2000
+
+// Runs lists the requests of a user still running on this replica.
+func (m *Manager) Runs(_ context.Context, userID string) []RunInfo {
+	m.runMu.Lock()
+	defer m.runMu.Unlock()
+
+	out := []RunInfo{}
+
+	for k, list := range m.running {
+		if k.userID != userID {
+			continue
+		}
+
+		for _, r := range list {
+			out = append(out, RunInfo{QueryID: k.queryID, ConnectionID: r.connID, SQL: r.sql, Source: r.source, StartedAt: r.started.UnixMilli()})
+		}
+	}
+
+	return out
 }
 
 // Cancel stops a running request of the user.
@@ -42,9 +79,16 @@ func (m *Manager) track(req ExecRequest, c *store.Connection, cancel context.Can
 	}
 
 	key := runKey{req.UserID, req.QueryID}
-	r := &running{cancel: cancel}
+
+	stmt := Redact(req.SQL)
+	if len(stmt) > runSQLMax {
+		stmt = strings.ToValidUTF8(stmt[:runSQLMax], "") + "…"
+	}
+
+	r := &running{cancel: cancel, sql: stmt, source: req.Source, started: time.Now()}
 	if c != nil {
 		r.poolKey = poolKey(c)
+		r.connID = c.ID
 	}
 
 	m.runMu.Lock()

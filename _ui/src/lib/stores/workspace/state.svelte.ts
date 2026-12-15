@@ -96,7 +96,7 @@ export const ws = $state({
   columns: {} as Record<string, TreeNode<ColumnInfo>>,
   routines: {} as Record<string, TreeNode<Routine>>,
   saved: [] as SavedQuery[],
-  rightPanel: '' as '' | 'history' | 'saved',
+  rightPanel: '' as '' | 'history' | 'saved' | 'running',
   // Section shown in the settings tab.
   settingsSection: 'appearance',
 });

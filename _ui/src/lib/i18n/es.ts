@@ -518,6 +518,18 @@ const es: Messages = {
     ddl: 'Sentencias que cambian el esquema:',
     run: 'Ejecutar en producción',
   },
+  running: {
+    title: 'En curso',
+    queries: 'Consultas en curso',
+    transactions: 'Transacciones abiertas',
+    none: 'No hay nada en curso.',
+    stop: 'Detener',
+    stopped: 'Detención solicitada',
+    goToTab: 'Ir a la pestaña',
+    rollback: 'Revertir',
+    rollbackConfirm: '¿Revertir esta transacción y sus {count} sentencias?',
+    txInfo: '{count} sentencias · inactiva {idle}',
+  },
   panel: {
     noQueries: 'Aún no hay consultas.',
     noSaved: 'No hay consultas guardadas. Pulsa Ctrl+S en un editor para guardar una.',

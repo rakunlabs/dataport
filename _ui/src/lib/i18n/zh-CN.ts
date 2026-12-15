@@ -518,6 +518,18 @@ const zhCN: Messages = {
     ddl: '修改模式的语句：',
     run: '在生产环境运行',
   },
+  running: {
+    title: '运行中',
+    queries: '运行中的查询',
+    transactions: '未结束的事务',
+    none: '没有正在运行的内容。',
+    stop: '停止',
+    stopped: '已请求停止',
+    goToTab: '转到标签页',
+    rollback: '回滚',
+    rollbackConfirm: '回滚此事务及其 {count} 条语句？',
+    txInfo: '{count} 条语句 · 空闲 {idle}',
+  },
   panel: {
     noQueries: '还没有查询。',
     noSaved: '没有已保存的查询。在编辑器中按 Ctrl+S 保存。',
