@@ -20,8 +20,9 @@ export interface ConnectionView {
   // user's overrides.
   limits?: Limits;
   my_limits?: Limits;
-  // sql, or vector for a vector database such as Qdrant.
-  kind?: 'sql' | 'vector';
+  // sql, vector for a vector database such as Qdrant, document for a
+  // document database such as MongoDB, or keyvalue for one such as Redis.
+  kind?: 'sql' | 'vector' | 'document' | 'keyvalue';
   // Rows can be edited in the grid; needs transactions.
   editable?: boolean;
   // A query tab may keep a transaction open over several runs.

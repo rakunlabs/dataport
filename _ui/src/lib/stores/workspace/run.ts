@@ -50,6 +50,14 @@ export function tableSQL(t: Tab, probe = true): string {
     return `SELECT * FROM ${from}${where}${order ? ` ORDER BY ${order}` : ''}${offset} FETCH FIRST ${n} ROWS ONLY`;
   }
 
+  // CQL has no OFFSET: a page reads the rows before it too, which the run
+  // drops (see skipRows). A table is read in token order unless the user
+  // sorts within a partition; the key is not a default order.
+  if (dbType === 'cassandra' || dbType === 'scylladb') {
+    const sorted = t.orderBy.trim() ? ` ORDER BY ${t.orderBy.trim()}` : '';
+    return `SELECT * FROM ${from}${where}${sorted} LIMIT ${t.offset + n}${where ? ' ALLOW FILTERING' : ''}`;
+  }
+
   // Trino takes OFFSET before LIMIT only.
   if (dbType === 'trino') {
     const offset = t.offset ? ` OFFSET ${t.offset}` : '';
@@ -57,6 +65,13 @@ export function tableSQL(t: Tab, probe = true): string {
   }
 
   return `SELECT * FROM ${from}${where}${order ? ` ORDER BY ${order}` : ''} LIMIT ${n} OFFSET ${t.offset}`;
+}
+
+// skipRows tells a table page whose query also read the rows before it,
+// as CQL has no OFFSET.
+function skipRows(t: Tab): boolean {
+  const dbType = connection(t.connectionId)?.db_type;
+  return t.offset > 0 && (dbType === 'cassandra' || dbType === 'scylladb');
 }
 
 // How a run shows its results: replace those of the run being looked at,
@@ -95,7 +110,8 @@ async function execute(t: Tab, sql: string, confirm = false, mode: RunMode = 're
       confirm,
       // A table page reads one row more than it shows, to tell whether a
       // next page exists; the connection's row cap would cut it off.
-      max_rows: t.kind === 'query' ? t.maxRows : t.kind === 'table' ? t.limit + 1 : 0,
+      // A CQL page also reads the rows before it (skipRows).
+      max_rows: t.kind === 'query' ? t.maxRows : t.kind === 'table' ? (skipRows(t) ? t.offset : 0) + t.limit + 1 : 0,
       timeout_sec: t.kind === 'query' && t.timeoutSec >= 0 ? t.timeoutSec : undefined,
       ...(inTx ? { tx_id: t.txId, tx_continue: t.txOpen } : {}),
     });
@@ -106,6 +122,7 @@ async function execute(t: Tab, sql: string, confirm = false, mode: RunMode = 're
     }
     if (t.kind === 'table') {
       const rs = res.results[0];
+      if (rs?.rows && skipRows(t)) rs.rows = rs.rows.slice(t.offset);
       // Cut by the server's row ceiling, the page may be short but not last.
       t.hasMore = !!rs?.rows && (rs.rows.length > t.limit || !!rs.truncated);
       if (t.hasMore) rs.rows = rs.rows!.slice(0, t.limit);

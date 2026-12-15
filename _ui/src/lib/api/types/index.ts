@@ -5,3 +5,5 @@ export * from '@/lib/api/types/schema';
 export * from '@/lib/api/types/docs';
 export * from '@/lib/api/types/query';
 export * from '@/lib/api/types/vector';
+export * from '@/lib/api/types/document';
+export * from '@/lib/api/types/keyvalue';

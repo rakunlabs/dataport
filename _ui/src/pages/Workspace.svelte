@@ -2,7 +2,7 @@
   import { drag } from '@/lib/helper/drag';
   import { storedGet, storedSet } from '@/lib/helper/storage';
   import { t } from '@/lib/i18n/index.svelte';
-  import { Boxes, FilePlus2, Lock, ChevronsRight } from '@lucide/svelte';
+  import { Boxes, FileJson, FilePlus2, Lock, ChevronsRight } from '@lucide/svelte';
   import TopBar from '@/lib/components/workspace/TopBar.svelte';
   import Sidebar from '@/lib/components/workspace/Sidebar.svelte';
   import TabBar from '@/lib/components/workspace/TabBar.svelte';
@@ -17,12 +17,14 @@
   import DocsHub from '@/lib/components/docs/DocsHub.svelte';
   import ProcessesTab from '@/lib/components/server/ProcessesTab.svelte';
   import VectorTab from '@/lib/components/vector/VectorTab.svelte';
+  import DocumentTab from '@/lib/components/document/DocumentTab.svelte';
+  import KeyValueTab from '@/lib/components/keyvalue/KeyValueTab.svelte';
   import UsersTab from '@/lib/components/server/UsersTab.svelte';
   import DbIcon from '@/lib/components/ui/DbIcon.svelte';
   import Notebooks from '@/lib/components/notebook/Notebooks.svelte';
   import NotebookTab from '@/lib/components/notebook/NotebookTab.svelte';
   import { session } from '@/lib/stores/session.svelte';
-  import { activeTab, isVector, loadSchemas, openQueryTab, startWorkspace, toggle, ws, workspaceConnections } from '@/lib/stores/workspace.svelte';
+  import { activeTab, isSQL, isDocument, loadSchemas, openQueryTab, startWorkspace, toggle, ws, workspaceConnections } from '@/lib/stores/workspace.svelte';
 
   let sidebarWidth = $state(Number(storedGet('dataport.sidebar')) || 264);
   // A collapsed sidebar leaves a thin strip with the button that opens it.
@@ -103,6 +105,10 @@
               <UsersTab {tab} />
             {:else if tab.kind === 'vector'}
               <VectorTab {tab} />
+            {:else if tab.kind === 'document'}
+              <DocumentTab {tab} />
+            {:else if tab.kind === 'keyvalue'}
+              <KeyValueTab {tab} />
             {:else}
               <TableTab {tab} />
             {/if}
@@ -121,8 +127,8 @@
                     <button
                       class="flex h-9 w-full items-center gap-2.5 border-b border-line-soft px-3 text-left text-sm last:border-0 hover:bg-hover"
                       onclick={() => {
-                        // A vector database has no SQL; its collections open in the tree.
-                        if (!isVector(c)) return openQueryTab(c.id);
+                        // Vector and document databases have no SQL; their collections open in the tree.
+                        if (isSQL(c)) return openQueryTab(c.id);
                         toggle(c.id, true);
                         void loadSchemas(c.id, 'failed');
                       }}
@@ -131,7 +137,9 @@
                       <span class="min-w-0 flex-1 truncate">{c.name}</span>
                       {#if c.production}<span class="pill-prod">{t('conn.prodShort')}</span>{/if}
                       {#if c.read_only}<span class="pill-ro"><Lock size={10} /> {t('conn.readOnlyShort')}</span>{/if}
-                      {#if isVector(c)}
+                      {#if isDocument(c)}
+                        <span class="flex items-center gap-1 text-xs text-muted"><FileJson size={13} /> {t('vector.browse')}</span>
+                      {:else if !isSQL(c)}
                         <span class="flex items-center gap-1 text-xs text-muted"><Boxes size={13} /> {t('vector.browse')}</span>
                       {:else}
                         <span class="flex items-center gap-1 text-xs text-muted"><FilePlus2 size={13} /> {t('app.newQuery')}</span>

@@ -45,7 +45,11 @@ import {
   disconnect,
   openTool,
   setSelfReadOnly,
-  isVector,
+  isDocument,
+  isKeyValue,
+  isSQL,
+  openDocumentTab,
+  openKeyValueTab,
   openVectorTab,
 } from '@/lib/stores/workspace.svelte';
 import { openToolDialog } from '@/lib/stores/dialogs.svelte';
@@ -150,8 +154,9 @@ export async function showDefinition(c: ConnectionView, schema: string, r: Routi
 export function connectionMenu(c: ConnectionView): MenuItem[] {
   const ro = c.read_only;
   const connected = !!ws.schemas[c.id];
-  // A vector database has collections, not SQL: the SQL tools do not apply.
-  const sql = !isVector(c);
+  // Vector and document databases have collections, not SQL: the SQL
+  // tools do not apply.
+  const sql = isSQL(c);
   return [
     { label: t('tree.newQuery'), icon: FilePlus2, hidden: !sql, action: () => openQueryTab(c.id) },
     { label: t('tree.copyName'), icon: Copy, action: () => copyText(c.name) },
@@ -181,10 +186,13 @@ export function connectionMenu(c: ConnectionView): MenuItem[] {
   ];
 }
 
-// collectionMenu is the menu of a vector database's collection.
+// collectionMenu is the menu of a vector or document database's
+// collection, or a key-value database's numbered database; a document
+// collection's name is its database.collection key.
 export function collectionMenu(c: ConnectionView, name: string): MenuItem[] {
+  const open = isKeyValue(c) ? openKeyValueTab : isDocument(c) ? openDocumentTab : openVectorTab;
   return [
-    { label: t('vector.open'), icon: FilePlus2, action: () => openVectorTab(c.id, name) },
+    { label: t('vector.open'), icon: FilePlus2, action: () => open(c.id, name) },
     { label: t('tree.copyName'), icon: Copy, action: () => copyText(name) },
     { label: t('sidebar.refresh'), icon: RefreshCw, action: () => refreshConnection(c.id) },
   ];

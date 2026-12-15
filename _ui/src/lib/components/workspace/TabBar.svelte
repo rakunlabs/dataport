@@ -1,7 +1,7 @@
 <script lang="ts">
   import { pendingEdits } from '@/lib/stores/edits.svelte';
   import { t as tr } from '@/lib/i18n/index.svelte';
-  import { X, Table2, Boxes, FileCode2, Settings, Network, Activity, UsersRound, BookOpen, NotebookPen } from '@lucide/svelte';
+  import { X, Table2, Boxes, FileJson, Database, FileCode2, Settings, Network, Activity, UsersRound, BookOpen, NotebookPen } from '@lucide/svelte';
   import { closeOthers, closeTab, connection, moveTab, renameTab, ws } from '@/lib/stores/workspace.svelte';
   import { overlayScroll } from '@/lib/helper/overlayScroll';
   import { errorMessage, toast } from '@/lib/stores/toast.svelte';
@@ -158,6 +158,10 @@
           <Table2 size={14} class="shrink-0 {active ? 'text-obj-table' : ''}" />
         {:else if t.kind === 'vector'}
           <Boxes size={14} class="shrink-0 {active ? 'text-obj-table' : ''}" />
+        {:else if t.kind === 'keyvalue'}
+          <Database size={14} class="shrink-0 {active ? 'text-obj-table' : ''}" />
+        {:else if t.kind === 'document'}
+          <FileJson size={14} class="shrink-0 {active ? 'text-obj-table' : ''}" />
         {:else}
           <FileCode2 size={14} class="shrink-0 {active ? 'text-type' : ''}" />
         {/if}

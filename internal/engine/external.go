@@ -11,15 +11,17 @@ import (
 	"github.com/rakunlabs/dataport/internal/store"
 )
 
-// External databases do not speak SQL, such as vector stores. A package of
+// External databases do not speak SQL, such as vector, document and key-value stores. A package of
 // their own serves them (internal/datastore); the engine only knows enough
 // for their connections to share the settings, the access rules and the
 // connection test of the SQL ones. The SQL features refuse them.
 
 // Database kinds, which decide the workspace a connection opens in.
 const (
-	KindSQL    = "sql"
-	KindVector = "vector"
+	KindSQL      = "sql"
+	KindVector   = "vector"
+	KindDocument = "document"
+	KindKeyValue = "keyvalue"
 )
 
 // External describes a database type served outside the engine.
@@ -29,6 +31,8 @@ type External struct {
 	DefaultPort int
 	// HostOptional is set for cloud services with a fixed address.
 	HostOptional bool
+	// Params is set when the "params" option takes extra driver parameters.
+	Params bool
 	// Check reports the first setting the type cannot work without, beyond
 	// the host every network database needs.
 	Check func(c *store.Connection) error
@@ -82,7 +86,7 @@ func checkExternal(e External, c *store.Connection) error {
 func externalInfos() []DriverInfo {
 	list := make([]DriverInfo, 0, len(externals))
 	for _, e := range externals {
-		list = append(list, DriverInfo{Type: e.Type, Kind: e.Kind, DefaultPort: e.DefaultPort, Target: TargetNetwork, Available: true, Proxy: true, HostOptional: e.HostOptional})
+		list = append(list, DriverInfo{Type: e.Type, Kind: e.Kind, DefaultPort: e.DefaultPort, Target: TargetNetwork, Available: true, Proxy: true, HostOptional: e.HostOptional, Params: e.Params})
 	}
 
 	slices.SortFunc(list, func(a, b DriverInfo) int { return strings.Compare(a.Type, b.Type) })
@@ -107,6 +111,12 @@ func HTTPClient(c *store.Connection) (*http.Client, error) {
 	}
 
 	return httpClient(dial), nil
+}
+
+// Dialer is how c reaches its database through its proxy, which must be
+// decrypted into ProxyURL already; nil without a proxy.
+func Dialer(c *store.Connection) (DialFunc, error) {
+	return dialer(c)
 }
 
 // Unseal is c with its encrypted proxy readable by HTTPClient.

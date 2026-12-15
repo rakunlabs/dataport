@@ -80,7 +80,13 @@
         ? t('admin.conn.catalog')
         : form.db_type === 'oracle'
           ? t('admin.conn.serviceName')
-          : t('admin.conn.database'),
+          : form.db_type === 'redis' || form.db_type === 'valkey'
+            ? t('admin.conn.dbNumber')
+            : form.db_type === 'dynamodb'
+              ? t('admin.conn.region')
+              : form.db_type === 'cassandra' || form.db_type === 'scylladb'
+                ? t('admin.conn.keyspace')
+            : t('admin.conn.database'),
   );
   const databricksToken = $derived(form.db_type === 'databricks' && !form.options.auth);
   // Qdrant signs in with an API key alone and has no database to choose.
@@ -242,7 +248,7 @@
         {:else}
         <div class="col-span-4">
           <label class="label" for="c-host">{t('admin.conn.host')}</label>
-          <input id="c-host" class="input font-mono" bind:value={form.host} required={!hostOptional} placeholder={hostOptional ? 'api.pinecone.io' : 'db.internal'} />
+          <input id="c-host" class="input font-mono" bind:value={form.host} required={!hostOptional} placeholder={form.db_type === 'dynamodb' ? t('admin.conn.dynamoHost') : hostOptional ? 'api.pinecone.io' : form.db_type === 'mongodb' ? 'db.internal  ·  mongodb+srv://cluster0.example.mongodb.net' : 'db.internal'} />
         </div>
         <div class="col-span-2">
           <label class="label" for="c-port">{t('admin.conn.port')}</label>
@@ -251,8 +257,31 @@
         {#if !noDatabase}
         <div class="col-span-2">
           <label class="label" for="c-db">{databaseLabel}</label>
-          <input id="c-db" class="input font-mono" bind:value={form.database} required={form.db_type === 'trino'} placeholder={form.db_type === 'chroma' ? 'tenant/database' : ''} />
+          <input id="c-db" class="input font-mono" bind:value={form.database} required={form.db_type === 'trino' || form.db_type === 'dynamodb'} placeholder={form.db_type === 'dynamodb' ? 'eu-central-1' : form.db_type === 'chroma' ? 'tenant/database' : form.db_type === 'redis' || form.db_type === 'valkey' ? '0' : ''} />
         </div>
+        {/if}
+        {#if form.db_type === 'cassandra' || form.db_type === 'scylladb'}
+          <div class="col-span-2">
+            <label class="label" for="c-dc">{t('admin.conn.localDc')} <span class="font-normal text-faint">{t('admin.conn.optional')}</span></label>
+            <input id="c-dc" class="input font-mono" bind:value={form.options.dc} placeholder="datacenter1" />
+          </div>
+          <div class="col-span-2">
+            <label class="label" for="c-cons">{t('admin.conn.consistency')}</label>
+            <select id="c-cons" class="input" bind:value={form.options.consistency}>
+              <option value="">{t('admin.conn.default', { value: 'LOCAL_QUORUM' })}</option>
+              {#each ['ONE', 'LOCAL_ONE', 'QUORUM', 'ALL'] as c (c)}<option value={c}>{c}</option>{/each}
+            </select>
+          </div>
+        {/if}
+        {#if form.db_type === 'mongodb'}
+          <div class="col-span-4">
+            <span class="label">{t('admin.conn.mongoSrv')}</span>
+            <label class="flex h-7 items-center gap-2 text-sm">
+              <input type="checkbox" checked={form.options.srv === 'true'} onchange={(e) => (form.options.srv = (e.target as HTMLInputElement).checked ? 'true' : '')} />
+              mongodb+srv://
+            </label>
+            <p class="hint mt-1">{t('admin.conn.mongoHint')}</p>
+          </div>
         {/if}
         {#if form.db_type === 'databricks'}
           <div class="col-span-4">
@@ -287,9 +316,11 @@
                 ? 'application_name=reporting\ntarget_session_attrs=read-write\nsearch_path=app,public'
                 : form.db_type === 'mssql'
                   ? 'app name=reporting\nApplicationIntent=ReadOnly\nconnection timeout=30'
-                  : "sql_mode='ANSI_QUOTES'\nwait_timeout=600"}
+                  : form.db_type === 'mongodb'
+                    ? 'authSource=app\nreplicaSet=rs0\nreadPreference=secondaryPreferred'
+                    : "sql_mode='ANSI_QUOTES'\nwait_timeout=600"}
             ></textarea>
-            <p class="hint mt-1">{form.db_type === 'mysql' || form.db_type === 'mariadb' ? t('admin.conn.paramsHintMysql') : t('admin.conn.paramsHint')}</p>
+            <p class="hint mt-1">{form.db_type === 'mysql' || form.db_type === 'mariadb' ? t('admin.conn.paramsHintMysql') : form.db_type === 'mongodb' ? t('admin.conn.paramsHintMongo') : t('admin.conn.paramsHint')}</p>
           </div>
         {/if}
       {:else if target === 'file'}
@@ -338,12 +369,12 @@
       <!-- A Databricks token signs in alone; a service principal has a client id. -->
       {#if !databricksToken && !qdrant}
       <div class="col-span-2">
-        <label class="label" for="c-user">{form.user_credentials ? t('admin.conn.testUsername') : form.db_type === 'databricks' ? t('admin.conn.clientId') : t('admin.conn.username')}</label>
+        <label class="label" for="c-user">{form.user_credentials ? t('admin.conn.testUsername') : form.db_type === 'databricks' ? t('admin.conn.clientId') : form.db_type === 'dynamodb' ? t('admin.conn.accessKeyId') : t('admin.conn.username')}</label>
         <input id="c-user" class="input font-mono" bind:value={form.username} autocomplete="off" />
       </div>
       {/if}
       <div class="col-span-2">
-        <label class="label" for="c-pass">{form.user_credentials ? t('admin.conn.testPassword') : databricksToken ? t('admin.conn.accessToken') : qdrant ? t('admin.conn.apiKey') : form.db_type === 'databricks' ? t('admin.conn.clientSecret') : t('admin.conn.password')}</label>
+        <label class="label" for="c-pass">{form.user_credentials ? t('admin.conn.testPassword') : databricksToken ? t('admin.conn.accessToken') : qdrant ? t('admin.conn.apiKey') : form.db_type === 'databricks' ? t('admin.conn.clientSecret') : form.db_type === 'dynamodb' ? t('admin.conn.secretAccessKey') : t('admin.conn.password')}</label>
         {#if changePassword || form.user_credentials}
           <PasswordInput id="c-pass" class="input font-mono" bind:value={form.password} autocomplete="new-password" />
         {:else}

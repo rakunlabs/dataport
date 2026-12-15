@@ -1,6 +1,6 @@
 import { t } from '@/lib/i18n/index.svelte';
 import { EditState, pendingEdits } from '@/lib/stores/edits.svelte';
-import { connection, newId, workspaceConnections, ws, type Tab, type TabKind } from '@/lib/stores/workspace/state.svelte';
+import { connection, newId, splitDocKey, workspaceConnections, ws, type Tab, type TabKind } from '@/lib/stores/workspace/state.svelte';
 import { loadConnections, loadSchemas } from '@/lib/stores/workspace/tree';
 import { loadPersisted, pausePersist, persist, persistedUser, setPersistedUser } from '@/lib/stores/workspace/persist';
 import { cancel, cancelPending, endTx, run, runTable, setRunElsewhere, syncTxs } from '@/lib/stores/workspace/run';
@@ -135,6 +135,44 @@ export function openVectorTab(connectionId: string, collection: string) {
   const tab = baseTab('vector', connectionId);
   tab.title = collection;
   tab.table = collection;
+  ws.tabs.push(tab);
+  ws.activeId = tab.id;
+  persist();
+  return ws.tabs[ws.tabs.length - 1];
+}
+
+// openDocumentTab shows a collection of a document database, keyed as
+// database.collection, one tab per collection.
+export function openDocumentTab(connectionId: string, key: string) {
+  const { database, collection } = splitDocKey(key);
+  const existing = ws.tabs.find((t) => t.kind === 'document' && t.connectionId === connectionId && t.schema === database && t.table === collection);
+  if (existing) {
+    ws.activeId = existing.id;
+    return existing;
+  }
+
+  const tab = baseTab('document', connectionId);
+  tab.title = collection;
+  tab.schema = database;
+  tab.table = collection;
+  ws.tabs.push(tab);
+  ws.activeId = tab.id;
+  persist();
+  return ws.tabs[ws.tabs.length - 1];
+}
+
+// openKeyValueTab shows a numbered database of a key-value database, one
+// tab per database.
+export function openKeyValueTab(connectionId: string, db: string) {
+  const existing = ws.tabs.find((t) => t.kind === 'keyvalue' && t.connectionId === connectionId && t.schema === db);
+  if (existing) {
+    ws.activeId = existing.id;
+    return existing;
+  }
+
+  const tab = baseTab('keyvalue', connectionId);
+  tab.title = `db${db}`;
+  tab.schema = db;
   ws.tabs.push(tab);
   ws.activeId = tab.id;
   persist();

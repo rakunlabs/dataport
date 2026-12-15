@@ -189,7 +189,8 @@ func toMCPResult(rs *engine.ResultSet, maxChars int) mcpResult {
 // model, as the workspace does for regular users.
 func mcpEngineError(err error) error {
 	if errors.Is(err, engine.ErrNotSQL) {
-		return errors.New("this connection is a vector database; use the " + mcpToolPrefix + "vector_* tools")
+		return errors.New("this connection runs no SQL; use the " + mcpToolPrefix + "vector_*, " + mcpToolPrefix + "document_* or " + mcpToolPrefix + "kv_* tools, as its kind in " +
+			mcpToolPrefix + "list_connections says")
 	}
 
 	var connErr *engine.ConnError

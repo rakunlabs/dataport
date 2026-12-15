@@ -873,7 +873,11 @@ port, a file, or an ODBC connection string.
 | ClickHouse | server setting `readonly=2` | no (no transactions) | both |
 | Trino / Presto | read-only transaction; writes run in autocommit | no | both |
 | Qdrant, Milvus / Zilliz, Chroma, Pinecone (vector databases, REST API) | read-only grants refuse writes before they are sent | no (own workspace) | both |
+| MongoDB (and Atlas, FerretDB, DocumentDB, Cosmos DB for MongoDB) | read-only grants refuse writes, and pipelines with `$out` or `$merge`, before they are sent | no (own workspace) | both |
+| DynamoDB (and DynamoDB Local) | read-only grants refuse writes and PartiQL statements other than SELECT | no (own workspace) | both |
+| Redis, Valkey (and ElastiCache, Upstash, Dragonfly…) | read-only grants refuse writes and commands the server marks as writing; session and admin commands are always refused | no (own workspace) | both |
 | Elasticsearch, OpenSearch (vector search on indices) | read-only grants refuse writes before they are sent | no (own workspace) | both |
+| Cassandra, ScyllaDB (and Amazon Keyspaces, Astra) in CQL | statement checks only (no transactions); `USE` is refused | no | both |
 | Databricks (SQL warehouse or cluster) | statement checks only (no transactions); give the token only the grants it needs | no | both |
 | SQLite (file) | `PRAGMA query_only`, `mode=ro` for read-only connections; no `ATTACH` | yes | both |
 | DuckDB (file) | `access_mode=read_only`; external access off and configuration locked | yes | `dataport-cgo` |
@@ -912,6 +916,74 @@ the picker as unavailable.
   `SHOW SCHEMAS`, `SHOW TABLES` and `DESCRIBE TABLE`. Statements run one by one
   without a transaction, so a read-only grant is only as strict as the
   statement checks: use a token whose own grants match the connection.
+- **MongoDB** is a document database: it opens in a workspace of its own
+  instead of the SQL editor. The tree lists its collections as
+  `database.collection` (only the collection when the connection names a
+  database; without one, every database the account may read is listed). A
+  collection tab finds documents with a filter, a projection and a sort, a
+  page at a time, counts them, and runs aggregation pipelines; it shows the
+  estimated count, the indexes and the top-level fields of a sample of 100
+  documents with their types. Documents, filters and updates are Extended JSON
+  as mongosh writes it (`{"$oid": "…"}`, `{"$date": "…"}`), so an edited
+  document keeps its types. Writable connections insert documents, edit one
+  (replaced whole by its `_id`), update the documents a filter matches with
+  update operators or a pipeline, and delete selected or matching documents;
+  production asks first. Updating or deleting many documents needs a filter:
+  to touch them all, write `{"_id": {"$exists": true}}`. A pipeline with
+  `$out` or `$merge` writes, and is refused on read-only grants. The host is a
+  host name, a list of them (`a,b:27018`), or a `mongodb://` or
+  `mongodb+srv://` string without the account; "mongodb+srv://" in the form
+  does the same for a plain host. The account signs in against `admin`
+  unless the extra parameters name another `authSource`; they take any
+  connection string option, one `name=value` a line. Through a proxy, SRV and
+  host names are looked up by dataport. Clients are kept per connection and
+  closed after 10 minutes unused.
+- **DynamoDB** opens in the document workspace: tables are collections and
+  items documents. Items are plain JSON with the types JSON lacks tagged as
+  MongoDB does: sets as `{"$SS": […]}`, `{"$NS": […]}` or `{"$BS": […]}`,
+  binary as `{"$B": "base64"}`; numbers keep every digit. Filters are PartiQL
+  conditions (`status = 'open' AND total > 10`) or an object of attributes to
+  match; DynamoDB does not sort. A tab also runs PartiQL statements a page at
+  a time: SELECT reads, INSERT, UPDATE and DELETE write. Items are inserted
+  (never over an existing key), replaced whole and deleted by their primary
+  key; changes by condition go through PartiQL. The table's estimated item
+  count, primary key and secondary indexes show above the items; a count
+  with a condition reads the matching items. The database field is the
+  region; the host is empty for AWS, or an endpoint such as
+  `http://localhost:8000` for DynamoDB Local. Sign in with an access key id
+  and its secret: dataport never uses its own AWS credentials for a
+  connection.
+- **Redis and Valkey** are key-value databases: the tree lists the numbered
+  databases holding keys (the connection's own first, from its database
+  number, 0 when empty), and each opens a tab. Keys are listed with `SCAN`
+  by a glob pattern and a type, a page at a time, so a large keyspace never
+  blocks the server; each shows its type and time to live. A key's value is
+  shown by its type: a string (base64 when not UTF-8), a hash's fields, a
+  list's or set's members, a sorted set's members with scores, a stream's
+  latest entries; values are cut at 1000 elements or 1 MB. Writable
+  connections add keys, replace a whole string, hash, list, set or sorted set
+  value (in one transaction, keeping its expiry), change the expiry and
+  delete keys. The command console runs any command as redis-cli takes it;
+  the server's own command table tells reads from writes, so writes follow
+  the read-only and production rules. Commands that change the session or
+  reach past one database (`SELECT`, `MULTI`, `CLIENT`, `FLUSHALL`…), block,
+  subscribe or administer the server (`CONFIG`, `ACL`, `DEBUG`…) are refused.
+  Username is an ACL user, or empty for a password alone. A cluster is reached
+  through a single endpoint, as cloud services give it; sentinel is not
+  supported.
+- **Cassandra and ScyllaDB** run CQL in the SQL editor: keyspaces are the
+  schemas (the connection's keyspace first), tables and materialized views
+  the objects, and the partition key, then the clustering columns, come
+  first among a table's columns. Collections, tuples and user types show as
+  JSON, blobs as `0x…`. CQL has no transactions: every statement takes effect
+  on its own, a read-only run is held to SELECT and DESCRIBE by the statement
+  checks, and rows cannot be edited in the grid. `USE` is refused, as
+  sessions are pooled; write `keyspace.table`. A table view pages by reading
+  the rows before the page too (CQL has no OFFSET), and a filter adds `ALLOW
+  FILTERING`; result counts are not available. The host takes one contact
+  point or several, comma-separated; "Local data center" prefers one DC and
+  "Consistency" sets the level (LOCAL_QUORUM by default). Through a proxy
+  only the contact points are used.
 - **Qdrant** is a vector database: it opens in a workspace of its own instead
   of the SQL editor. The tree lists its collections; a collection tab browses
   points with a Qdrant JSON filter (`{"must": [...]}`), counts them, and runs
@@ -1065,6 +1137,24 @@ that may write also get `dataport_vector_upsert` and `dataport_vector_delete`,
 which need *write* agent access on the connection and the user's confirmation
 on production connections. The SQL tools refuse vector connections and point
 to these. dataport does not compute embeddings: the agent passes the vector.
+
+Document connections (`kind: document`: MongoDB, DynamoDB) have
+`dataport_document_collections`, `dataport_document_describe_collection`
+(estimated count, indexes, sampled fields with their types),
+`dataport_document_find` (filter, projection, sort, a page at a time),
+`dataport_document_count` and `dataport_document_aggregate`. Tokens that may
+write also get `dataport_document_insert`, `dataport_document_update` and
+`dataport_document_delete`; these, and pipelines with `$out` or `$merge`, need
+*write* agent access and the user's confirmation on production connections.
+On DynamoDB, `dataport_document_statement` runs PartiQL; statements other
+than SELECT follow the same rules as writes.
+
+Key-value connections (`kind: keyvalue`: Redis, Valkey) have
+`dataport_kv_databases`, `dataport_kv_scan` (keys by pattern and type, with
+their times to live), `dataport_kv_get` (a value by its type) and
+`dataport_kv_command` (one command; writes need a token that may write).
+Tokens that may write also get `dataport_kv_set`, `dataport_kv_expire` and
+`dataport_kv_delete`, under the same agent access and confirmation.
 
 **Search index push over MCP.** Administrators, with a token not tied to one
 connection, also get tools to keep up what the push to a search index tells

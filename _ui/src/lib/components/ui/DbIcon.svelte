@@ -20,6 +20,11 @@
     elasticsearch: 'elasticsearch',
     opensearch: 'opensearch',
     chroma: 'chroma',
+    mongodb: 'mongodb',
+    redis: 'redis',
+    dynamodb: 'dynamodb',
+    cassandra: 'cassandra',
+    scylladb: 'scylladb',
     duckdb: 'duckdb',
     sqlite: 'sqlite',
   };

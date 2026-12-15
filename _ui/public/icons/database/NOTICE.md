@@ -6,5 +6,5 @@ The SVG files in this folder come from DBX (https://github.com/t8y2/dbx,
 The logos are trademarks of their respective owners and are used only to
 identify the database a connection points at.
 
-`milvus.svg` and `opensearch.svg` come from Simple Icons
+`milvus.svg`, `opensearch.svg`, `mongodb.svg`, `redis.svg`, `dynamodb.svg`, `cassandra.svg` and `scylladb.svg` come from Simple Icons
 (https://simpleicons.org, CC0 1.0), filled with each brand's color.

@@ -199,6 +199,11 @@ func mcpInstructions(cfg config.MCP, readOnly, notebooks bool) string {
 	b.WriteString("- For a slow query, read its plan with " + mcpToolPrefix + "explain before rewriting it.\n")
 	b.WriteString("- Connections of kind vector (Qdrant, Milvus, Elasticsearch, OpenSearch, Chroma, Pinecone) run no SQL: use " + mcpToolPrefix + "vector_collections, " +
 		mcpToolPrefix + "vector_describe_collection, " + mcpToolPrefix + "vector_scroll and " + mcpToolPrefix + "vector_search there.\n")
+	b.WriteString("- Connections of kind document (MongoDB, DynamoDB) run no SQL either: use " + mcpToolPrefix + "document_collections, " +
+		mcpToolPrefix + "document_describe_collection, " + mcpToolPrefix + "document_find, " + mcpToolPrefix + "document_count and, on MongoDB, " +
+		mcpToolPrefix + "document_aggregate with filters in Extended JSON; on DynamoDB, " + mcpToolPrefix + "document_statement runs PartiQL.\n")
+	b.WriteString("- Connections of kind keyvalue (Redis, Valkey) run no SQL either: use " + mcpToolPrefix + "kv_scan to find keys (never KEYS *), " +
+		mcpToolPrefix + "kv_get to read one, and " + mcpToolPrefix + "kv_command for other commands.\n")
 
 	if readOnly {
 		b.WriteString("- This token is read-only: no write tool is available. If the user needs a change, tell them to make it in dataport.\n")

@@ -30,7 +30,7 @@
       {t('admin.conn.trustCert')}
     </label>
   </div>
-{:else if dbType === 'oracle' || dbType === 'trino' || ['qdrant', 'milvus', 'elasticsearch', 'opensearch', 'chroma', 'pinecone'].includes(dbType)}
+{:else if dbType === 'oracle' || dbType === 'trino' || ['qdrant', 'milvus', 'elasticsearch', 'opensearch', 'chroma', 'pinecone', 'mongodb', 'dynamodb', 'redis', 'valkey', 'cassandra', 'scylladb'].includes(dbType)}
   <label class="label" for="c-ossl">{t('admin.conn.tls')}</label>
   <select id="c-ossl" class="input" bind:value={options.ssl}>
     <option value="">{t('admin.conn.tlsOff')}</option>

@@ -440,6 +440,6 @@ export function dialect(type: string): SQLDialect {
   if (type === 'mssql') return MSSQL;
   if (type === 'oracle') return PLSQL;
   if (type === 'sqlite') return SQLite;
-  if (type === 'trino' || type === 'odbc') return StandardSQL;
+  if (type === 'trino' || type === 'odbc' || type === 'cassandra' || type === 'scylladb') return StandardSQL;
   return PostgreSQL;
 }

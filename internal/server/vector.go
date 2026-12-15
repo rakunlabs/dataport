@@ -22,23 +22,34 @@ var errNotVector = errors.New("this connection is not a vector database")
 
 // vectorStore opens the client of a vector connection, through its proxy.
 func (s *Server) vectorStore(g *store.Grant, password string) (datastore.VectorStore, error) {
-	c := g.Connection
-	if engine.KindOf(c.DBType) != engine.KindVector {
+	if engine.KindOf(g.Connection.DBType) != engine.KindVector {
 		return nil, errNotVector
 	}
 
-	if c.ProxyEnc != "" && c.ProxyURL == "" {
-		raw, err := s.cipher.Decrypt(c.ProxyEnc)
-		if err != nil {
-			return nil, errors.New("the connection's proxy cannot be read; enter it again in the connection settings")
-		}
-
-		cc := *c
-		cc.ProxyURL = raw
-		c = &cc
+	c, err := s.unsealed(g.Connection)
+	if err != nil {
+		return nil, err
 	}
 
 	return datastore.OpenVector(c, password)
+}
+
+// unsealed is c with its proxy decrypted, for the clients of the databases
+// served outside the engine.
+func (s *Server) unsealed(c *store.Connection) (*store.Connection, error) {
+	if c.ProxyEnc == "" || c.ProxyURL != "" {
+		return c, nil
+	}
+
+	raw, err := s.cipher.Decrypt(c.ProxyEnc)
+	if err != nil {
+		return nil, errors.New("the connection's proxy cannot be read; enter it again in the connection settings")
+	}
+
+	cc := *c
+	cc.ProxyURL = raw
+
+	return &cc, nil
 }
 
 // vectorGrant is grant for the vector routes: the user's grant on a vector
@@ -59,7 +70,9 @@ func (s *Server) vectorGrant(w http.ResponseWriter, r *http.Request) (*store.Gra
 	return g, v
 }
 
-func (s *Server) vectorContext(ctx context.Context, c *store.Connection) (context.Context, context.CancelFunc) {
+// externalContext bounds a call to a database served outside the engine by
+// the connection's timeout.
+func (s *Server) externalContext(ctx context.Context, c *store.Connection) (context.Context, context.CancelFunc) {
 	if d := s.timeout(c); d > 0 {
 		return context.WithTimeout(ctx, d)
 	}
@@ -67,8 +80,9 @@ func (s *Server) vectorContext(ctx context.Context, c *store.Connection) (contex
 	return context.WithCancel(ctx)
 }
 
-// vectorLog records a vector call in the query log.
-func (s *Server) vectorLog(ctx context.Context, user *store.User, c *store.Connection, source, text string, rows int64, start time.Time, err error) {
+// externalLog records a call to a database served outside the engine in
+// the query log.
+func (s *Server) externalLog(ctx context.Context, user *store.User, c *store.Connection, source, text string, rows int64, start time.Time, err error) {
 	entry := logEntry(user, c, text, source)
 	entry.RowCount, entry.DurationMS = rows, time.Since(start).Milliseconds()
 
@@ -79,7 +93,7 @@ func (s *Server) vectorLog(ctx context.Context, user *store.User, c *store.Conne
 	s.audit(ctx, entry)
 }
 
-// describeCall writes a vector call for the query log, with its arguments
+// describeCall writes a call for the query log, with its arguments
 // as JSON, cut short when long.
 func describeCall(op, collection string, args any) string {
 	text := op + " " + collection
@@ -107,7 +121,7 @@ func (s *Server) vectorCollections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := s.vectorContext(r.Context(), g.Connection)
+	ctx, cancel := s.externalContext(r.Context(), g.Connection)
 	defer cancel()
 
 	list, err := v.Collections(ctx)
@@ -132,7 +146,7 @@ func (s *Server) vectorCollection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := s.vectorContext(r.Context(), g.Connection)
+	ctx, cancel := s.externalContext(r.Context(), g.Connection)
 	defer cancel()
 
 	c, err := v.Collection(ctx, collectionParam(r))
@@ -213,7 +227,7 @@ func (s *Server) vectorCount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := s.vectorContext(r.Context(), g.Connection)
+	ctx, cancel := s.externalContext(r.Context(), g.Connection)
 	defer cancel()
 
 	n, err := v.Count(ctx, collectionParam(r), req.Filter)
@@ -302,7 +316,7 @@ func (s *Server) scrollPoints(ctx context.Context, user *store.User, g *store.Gr
 		return nil, err
 	}
 
-	ctx, cancel := s.vectorContext(ctx, g.Connection)
+	ctx, cancel := s.externalContext(ctx, g.Connection)
 	defer cancel()
 
 	start := time.Now()
@@ -313,7 +327,7 @@ func (s *Server) scrollPoints(ctx context.Context, user *store.User, g *store.Gr
 		rows = int64(len(res.Points))
 	}
 
-	s.vectorLog(ctx, user, g.Connection, source, describeCall("scroll", collection, map[string]any{"filter": req.Filter, "limit": req.Limit}), rows, start, err)
+	s.externalLog(ctx, user, g.Connection, source, describeCall("scroll", collection, map[string]any{"filter": req.Filter, "limit": req.Limit}), rows, start, err)
 
 	return res, err
 }
@@ -329,7 +343,7 @@ func (s *Server) searchPoints(ctx context.Context, user *store.User, g *store.Gr
 		return nil, err
 	}
 
-	ctx, cancel := s.vectorContext(ctx, g.Connection)
+	ctx, cancel := s.externalContext(ctx, g.Connection)
 	defer cancel()
 
 	start := time.Now()
@@ -343,7 +357,7 @@ func (s *Server) searchPoints(ctx context.Context, user *store.User, g *store.Gr
 		args["vector_size"] = len(req.Vector)
 	}
 
-	s.vectorLog(ctx, user, g.Connection, source, describeCall("search", collection, args), int64(len(points)), start, err)
+	s.externalLog(ctx, user, g.Connection, source, describeCall("search", collection, args), int64(len(points)), start, err)
 
 	return points, err
 }
@@ -363,7 +377,7 @@ func (s *Server) upsertPoints(ctx context.Context, user *store.User, g *store.Gr
 		return 0, err
 	}
 
-	ctx, cancel := s.vectorContext(ctx, g.Connection)
+	ctx, cancel := s.externalContext(ctx, g.Connection)
 	defer cancel()
 
 	ids := make([]any, len(points))
@@ -374,7 +388,7 @@ func (s *Server) upsertPoints(ctx context.Context, user *store.User, g *store.Gr
 	start := time.Now()
 	err := v.Upsert(ctx, collection, points)
 
-	s.vectorLog(ctx, user, g.Connection, source, describeCall("upsert", collection, map[string]any{"ids": ids}), int64(len(points)), start, err)
+	s.externalLog(ctx, user, g.Connection, source, describeCall("upsert", collection, map[string]any{"ids": ids}), int64(len(points)), start, err)
 
 	if err != nil {
 		return 0, err
@@ -398,13 +412,13 @@ func (s *Server) deletePoints(ctx context.Context, user *store.User, g *store.Gr
 		return err
 	}
 
-	ctx, cancel := s.vectorContext(ctx, g.Connection)
+	ctx, cancel := s.externalContext(ctx, g.Connection)
 	defer cancel()
 
 	start := time.Now()
 	err := v.Delete(ctx, collection, ids, filter)
 
-	s.vectorLog(ctx, user, g.Connection, source, describeCall("delete", collection, map[string]any{"ids": ids, "filter": filter}), int64(len(ids)), start, err)
+	s.externalLog(ctx, user, g.Connection, source, describeCall("delete", collection, map[string]any{"ids": ids, "filter": filter}), int64(len(ids)), start, err)
 
 	return err
 }

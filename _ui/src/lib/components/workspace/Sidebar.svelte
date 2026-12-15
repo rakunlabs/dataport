@@ -1,7 +1,7 @@
 <script lang="ts">
   import { session } from '@/lib/stores/session.svelte';
   import { t } from '@/lib/i18n/index.svelte';
-  import { Boxes, ChevronRight, Folder, FolderOpen, Table2, KeyRound, Key, RefreshCw, Search, Lock, FilePlus2, LoaderCircle, TriangleAlert, X, ChevronsLeft } from '@lucide/svelte';
+  import { Boxes, FileJson, Database, ChevronRight, Folder, FolderOpen, Table2, KeyRound, Key, RefreshCw, Search, Lock, FilePlus2, LoaderCircle, TriangleAlert, X, ChevronsLeft } from '@lucide/svelte';
   import DbIcon from '@/lib/components/ui/DbIcon.svelte';
   import TreeMenu, { type MenuItem } from '@/lib/components/workspace/TreeMenu.svelte';
   import {
@@ -18,7 +18,7 @@
     showGroup as showGroupFor,
     type GroupKey,
   } from '@/lib/components/workspace/treeMenus';
-  import { loadColumns, loadObjects, loadRoutines, loadSchemas, openQueryTab, openTableTab, openVectorTab, isVector, refreshConnection, toggle, ws, activeTab, workspaceConnections, startWorkspace, dropConnectionCache } from '@/lib/stores/workspace.svelte';
+  import { loadColumns, loadObjects, loadRoutines, loadSchemas, openQueryTab, openTableTab, openVectorTab, openDocumentTab, openKeyValueTab, isVector, isDocument, isKeyValue, isSQL, docLabel, splitDocKey, refreshConnection, toggle, ws, activeTab, workspaceConnections, startWorkspace, dropConnectionCache } from '@/lib/stores/workspace.svelte';
   import { askCredentials, forgetCredentials } from '@/lib/stores/credentials.svelte';
   import { errorMessage, toast } from '@/lib/stores/toast.svelte';
   import type { ConnectionView, DbObject, Routine } from '@/lib/api/types';
@@ -73,7 +73,7 @@
   $effect(() => {
     if (!f) return;
     for (const c of workspaceConnections()) {
-      if (!ws.expanded[c.id] || isVector(c)) continue;
+      if (!ws.expanded[c.id] || !isSQL(c)) continue;
       for (const schema of ws.schemas[c.id]?.items ?? []) openSchema(c.id, schema);
     }
   });
@@ -204,7 +204,7 @@
         {/if}
 
         <span class="hidden shrink-0 items-center group-hover:flex">
-          {#if !isVector(c)}
+          {#if isSQL(c)}
             <button class="icon-btn size-5" title={t('sidebar.newQuery')} onclick={() => openQueryTab(c.id)}><FilePlus2 size={12} /></button>
           {/if}
           <button class="icon-btn size-5" title={t('sidebar.refresh')} onclick={() => refreshConnection(c.id)}><RefreshCw size={12} /></button>
@@ -235,6 +235,40 @@
             </button>
           {:else}
             {#if schemas?.loaded}<div class="py-1 pr-2 pl-8 text-xs text-faint">{f ? t('sidebar.noMatch') : t('vector.noCollections')}</div>{/if}
+          {/each}
+        {:else if isKeyValue(c)}
+          <!-- A key-value database lists its numbered databases where schemas go. -->
+          {#each schemas?.items ?? [] as db (db)}
+            {@const selected = current?.kind === 'keyvalue' && current.connectionId === c.id && current.schema === db}
+            <button
+              class="{row} pl-[22px] {selected ? 'bg-row-active hover:bg-row-active' : ''}"
+              onclick={() => openKeyValueTab(c.id, db)}
+              oncontextmenu={(e) => showMenu(e, collectionMenu(c, db))}
+              role="treeitem"
+              aria-selected={selected}
+            >
+              <Database size={14} class="shrink-0 text-obj-table" />
+              <span class="truncate {selected ? 'font-medium text-fg' : 'text-fg'}">db{db}</span>
+            </button>
+          {/each}
+        {:else if isDocument(c)}
+          <!-- A document database lists its collections, as database.collection, where schemas go. -->
+          {#each (schemas?.items ?? []).filter((n) => !f || n.toLowerCase().includes(f)) as key (key)}
+            {@const ref = splitDocKey(key)}
+            {@const selected = current?.kind === 'document' && current.connectionId === c.id && current.schema === ref.database && current.table === ref.collection}
+            <button
+              class="{row} pl-[22px] {selected ? 'bg-row-active hover:bg-row-active' : ''}"
+              onclick={() => openDocumentTab(c.id, key)}
+              oncontextmenu={(e) => showMenu(e, collectionMenu(c, key))}
+              role="treeitem"
+              aria-selected={selected}
+              title={docLabel(c, key)}
+            >
+              <FileJson size={14} class="shrink-0 text-obj-table" />
+              <span class="truncate {selected ? 'font-medium text-fg' : 'text-fg'}">{docLabel(c, key)}</span>
+            </button>
+          {:else}
+            {#if schemas?.loaded}<div class="py-1 pr-2 pl-8 text-xs text-faint">{f ? t('sidebar.noMatch') : t('document.noCollections')}</div>{/if}
           {/each}
         {:else}
         {#each schemas?.items ?? [] as schema (schema)}

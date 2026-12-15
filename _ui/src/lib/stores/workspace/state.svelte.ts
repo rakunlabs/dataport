@@ -2,7 +2,7 @@ import type { ColumnInfo, ConnectionView, DbObject, ExecResult, ProcessList, Rou
 import type { EditState } from '@/lib/stores/edits.svelte';
 import type { Notebook, NotebookResult } from '@/lib/api/notebooks';
 
-export type TabKind = 'query' | 'table' | 'settings' | 'diagram' | 'docs' | 'docsHub' | 'processes' | 'users' | 'notebooks' | 'notebook' | 'vector';
+export type TabKind = 'query' | 'table' | 'settings' | 'diagram' | 'docs' | 'docsHub' | 'processes' | 'users' | 'notebooks' | 'notebook' | 'vector' | 'document' | 'keyvalue';
 
 export interface Tab {
   notebook?: Notebook;
@@ -66,6 +66,39 @@ export interface Tab {
   processes?: ProcessView;
   // A vector collection tab's queries and results; not persisted.
   vector?: VectorView;
+  // A document collection tab's queries and results; not persisted.
+  document?: DocumentView;
+  // A key-value database tab's scan, open key and commands; not persisted.
+  keyvalue?: KeyValueView;
+}
+
+export interface KeyValueView {
+  pattern: string;
+  type: string;
+  keys: import('@/lib/api/types').KeyInfo[];
+  // Cursor of the next scan page; empty after the last.
+  next: string;
+  ran: boolean;
+  selected: string;
+  command: string;
+  // The commands run in the tab, newest last.
+  history: { command: string; reply?: unknown; error?: string }[];
+}
+
+export interface DocumentView {
+  mode: 'find' | 'aggregate' | 'statement';
+  // A PartiQL statement, on databases that run them.
+  statement?: string;
+  filter: string;
+  projection: string;
+  sort: string;
+  pipeline: string;
+  limit: number;
+  documents: unknown[];
+  // Cursor of the next page; empty after the last.
+  next: string;
+  ran: boolean;
+  count?: number;
 }
 
 export interface VectorView {
@@ -142,13 +175,50 @@ export function isVector(c: ConnectionView | undefined): boolean {
   return c?.kind === 'vector';
 }
 
+// isDocument tells a document database such as MongoDB, which opens
+// collections of documents instead of SQL.
+export function isDocument(c: ConnectionView | undefined): boolean {
+  return c?.kind === 'document';
+}
+
+// A document collection is keyed in the tree as database.collection;
+// database names hold no dot, so the first one splits them. A database
+// without databases (DynamoDB) keys a table as .table, so a dot in its
+// name splits nothing.
+export function docKey(database: string, collection: string): string {
+  return `${database}.${collection}`;
+}
+
+export function splitDocKey(key: string): { database: string; collection: string } {
+  const i = key.indexOf('.');
+  return i < 0 ? { database: '', collection: key } : { database: key.slice(0, i), collection: key.slice(i + 1) };
+}
+
+// docLabel leaves out the database a connection is fixed to, or has none.
+export function docLabel(c: ConnectionView | undefined, key: string): string {
+  const { database, collection } = splitDocKey(key);
+  return !database || (c?.database && c.database === database) ? collection : key;
+}
+
+// isKeyValue tells a key-value database such as Redis, which opens its
+// numbered databases of keys instead of SQL.
+export function isKeyValue(c: ConnectionView | undefined): boolean {
+  return c?.kind === 'keyvalue';
+}
+
+// isSQL tells a database that runs SQL; the others open in a workspace of
+// their kind.
+export function isSQL(c: ConnectionView | undefined): boolean {
+  return !c?.kind || c.kind === 'sql';
+}
+
 // sqlConnections are the workspace connections that run SQL.
 export function sqlConnections(): ConnectionView[] {
-  return workspaceConnections().filter((c) => !isVector(c));
+  return workspaceConnections().filter((c) => isSQL(c));
 }
 
 export function notebookConnections(): ConnectionView[] {
-  return ws.connections.filter((c) => !c.hide_notebooks && !isVector(c));
+  return ws.connections.filter((c) => !c.hide_notebooks && isSQL(c));
 }
 
 export function mcpConnections(): ConnectionView[] {

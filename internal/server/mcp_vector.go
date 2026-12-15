@@ -9,6 +9,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/rakunlabs/dataport/internal/datastore"
+	"github.com/rakunlabs/dataport/internal/engine"
 	"github.com/rakunlabs/dataport/internal/store"
 )
 
@@ -94,6 +95,20 @@ type vectorWriteOut struct {
 	Deleted    bool   `json:"deleted,omitempty"`
 }
 
+// toolsFor tells an agent which tools serve a database type.
+func toolsFor(dbType string) string {
+	switch engine.KindOf(dbType) {
+	case engine.KindVector:
+		return "use the " + mcpToolPrefix + "vector_* tools"
+	case engine.KindDocument:
+		return "use the " + mcpToolPrefix + "document_* tools"
+	case engine.KindKeyValue:
+		return "use the " + mcpToolPrefix + "kv_* tools"
+	}
+
+	return "use " + mcpToolPrefix + "query"
+}
+
 func rawFilter(f any) (json.RawMessage, error) {
 	if f == nil {
 		return nil, nil
@@ -111,7 +126,7 @@ func (s *Server) mcpVector(ctx context.Context, req *mcp.CallToolRequest, name s
 
 	v, err := s.vectorStore(g, password)
 	if errors.Is(err, errNotVector) {
-		return nil, nil, nil, fmt.Errorf("connection %q is a SQL database; use dataport_query", g.Connection.Name)
+		return nil, nil, nil, fmt.Errorf("connection %q is not a vector database; %s", g.Connection.Name, toolsFor(g.Connection.DBType))
 	}
 
 	if err != nil {
@@ -121,9 +136,10 @@ func (s *Server) mcpVector(ctx context.Context, req *mcp.CallToolRequest, name s
 	return g, v, caller, nil
 }
 
-// mcpVectorWrite checks that the agent may change points on g, asking the
-// user on production connections.
-func (s *Server) mcpVectorWrite(ctx context.Context, req *mcp.CallToolRequest, caller *mcpCaller, g *store.Grant, what string) error {
+// mcpExternalWrite checks that the agent may change the things (points,
+// documents) of a database served outside the engine on g, asking the user
+// on production connections.
+func (s *Server) mcpExternalWrite(ctx context.Context, req *mcp.CallToolRequest, caller *mcpCaller, g *store.Grant, things, what string) error {
 	mode, err := s.mcpMode(ctx, caller, g)
 	if err != nil {
 		return err
@@ -134,7 +150,7 @@ func (s *Server) mcpVectorWrite(ctx context.Context, req *mcp.CallToolRequest, c
 	}
 
 	if g.Connection.Production {
-		err := elicitConfirmation(ctx, req, fmt.Sprintf("Change points on the production database %q?\n\n%s", g.Connection.Name, what), "Change on production")
+		err := elicitConfirmation(ctx, req, fmt.Sprintf("Change %s on the production database %q?\n\n%s", things, g.Connection.Name, what), "Change on production")
 		if err != nil && !canElicit(req) {
 			return fmt.Errorf("%q is a production database; changes need the user's confirmation, which this MCP client cannot ask for", g.Connection.Name)
 		}
@@ -163,7 +179,7 @@ func (s *Server) registerVectorTools(server *mcp.Server, readOnly bool) {
 			return nil, vectorCollectionsOut{}, err
 		}
 
-		ctx, cancel := s.vectorContext(ctx, g.Connection)
+		ctx, cancel := s.externalContext(ctx, g.Connection)
 		defer cancel()
 
 		list, err := v.Collections(ctx)
@@ -189,7 +205,7 @@ func (s *Server) registerVectorTools(server *mcp.Server, readOnly bool) {
 			return nil, vectorDescribeOut{}, err
 		}
 
-		ctx, cancel := s.vectorContext(ctx, g.Connection)
+		ctx, cancel := s.externalContext(ctx, g.Connection)
 		defer cancel()
 
 		c, err := v.Collection(ctx, in.Collection)
@@ -279,7 +295,7 @@ func (s *Server) registerVectorTools(server *mcp.Server, readOnly bool) {
 			return nil, vectorWriteOut{}, err
 		}
 
-		if err := s.mcpVectorWrite(ctx, req, caller, g, describeCall("upsert", in.Collection, map[string]any{"ids": ids})); err != nil {
+		if err := s.mcpExternalWrite(ctx, req, caller, g, "points", describeCall("upsert", in.Collection, map[string]any{"ids": ids})); err != nil {
 			return nil, vectorWriteOut{}, err
 		}
 
@@ -311,7 +327,7 @@ func (s *Server) registerVectorTools(server *mcp.Server, readOnly bool) {
 			return nil, vectorWriteOut{}, err
 		}
 
-		if err := s.mcpVectorWrite(ctx, req, caller, g, describeCall("delete", in.Collection, map[string]any{"ids": in.IDs, "filter": in.Filter})); err != nil {
+		if err := s.mcpExternalWrite(ctx, req, caller, g, "points", describeCall("delete", in.Collection, map[string]any{"ids": in.IDs, "filter": in.Filter})); err != nil {
 			return nil, vectorWriteOut{}, err
 		}
 

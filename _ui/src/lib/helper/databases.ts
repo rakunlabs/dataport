@@ -2,7 +2,7 @@
 // A server reports which of them its build supports; the rest show as
 // unavailable with the reason.
 
-export type DbCategory = 'relational' | 'analytics' | 'vector' | 'embedded' | 'generic';
+export type DbCategory = 'relational' | 'analytics' | 'document' | 'widecolumn' | 'keyvalue' | 'vector' | 'embedded' | 'generic';
 
 export interface DbKind {
   type: string;
@@ -19,6 +19,9 @@ export interface DbKind {
 export const categories: { key: DbCategory; labelKey: string }[] = [
   { key: 'relational', labelKey: 'picker.relational' },
   { key: 'analytics', labelKey: 'picker.analytics' },
+  { key: 'document', labelKey: 'picker.document' },
+  { key: 'widecolumn', labelKey: 'picker.widecolumn' },
+  { key: 'keyvalue', labelKey: 'picker.keyvalue' },
   { key: 'vector', labelKey: 'picker.vector' },
   { key: 'embedded', labelKey: 'picker.embedded' },
   { key: 'generic', labelKey: 'picker.generic' },
@@ -47,6 +50,40 @@ export const kinds: DbKind[] = [
   { type: 'clickhouse', label: 'ClickHouse', category: 'analytics', hint: 'picker.hint.clickhouse', aliases: ['ch', 'olap'] },
   { type: 'trino', label: 'Trino', category: 'analytics', hint: 'picker.hint.trino', aliases: ['presto', 'starburst', 'athena', 'hive', 'iceberg'], compatible: 'Presto, Starburst' },
   { type: 'databricks', label: 'Databricks', category: 'analytics', hint: 'picker.hint.databricks', aliases: ['spark', 'delta', 'lakehouse', 'unity catalog', 'warehouse'] },
+  {
+    type: 'mongodb',
+    label: 'MongoDB',
+    category: 'document',
+    hint: 'picker.hint.mongodb',
+    aliases: ['mongo', 'document', 'nosql', 'atlas', 'ferretdb', 'documentdb', 'cosmos', 'bson'],
+    compatible: 'MongoDB Atlas, FerretDB, Amazon DocumentDB, Azure Cosmos DB',
+  },
+  {
+    type: 'cassandra',
+    label: 'Cassandra',
+    category: 'widecolumn',
+    hint: 'picker.hint.cassandra',
+    aliases: ['cql', 'apache cassandra', 'keyspaces', 'astra', 'datastax', 'cosmos', 'wide column', 'nosql'],
+    compatible: 'Amazon Keyspaces, DataStax Astra, Azure Cosmos DB for Cassandra',
+  },
+  { type: 'scylladb', label: 'ScyllaDB', category: 'widecolumn', hint: 'picker.hint.scylladb', aliases: ['scylla', 'cql', 'cassandra', 'wide column', 'nosql'] },
+  {
+    type: 'dynamodb',
+    label: 'DynamoDB',
+    category: 'document',
+    hint: 'picker.hint.dynamodb',
+    aliases: ['aws', 'amazon', 'dynamo', 'nosql', 'partiql', 'document', 'key value'],
+    compatible: 'DynamoDB Local, ScyllaDB Alternator',
+  },
+  {
+    type: 'redis',
+    label: 'Redis',
+    category: 'keyvalue',
+    hint: 'picker.hint.redis',
+    aliases: ['cache', 'key value', 'kv', 'elasticache', 'memorystore', 'upstash', 'dragonfly', 'keydb', 'garnet'],
+    compatible: 'Amazon ElastiCache, Azure Cache, Upstash, Dragonfly, KeyDB',
+  },
+  { type: 'valkey', label: 'Valkey', category: 'keyvalue', hint: 'picker.hint.valkey', aliases: ['cache', 'key value', 'kv', 'redis', 'elasticache', 'memorystore'] },
   { type: 'qdrant', label: 'Qdrant', category: 'vector', hint: 'picker.hint.qdrant', aliases: ['vector', 'embedding', 'rag', 'similarity', 'qdrant cloud'] },
   { type: 'milvus', label: 'Milvus', category: 'vector', hint: 'picker.hint.milvus', aliases: ['vector', 'embedding', 'rag', 'similarity', 'zilliz'], compatible: 'Zilliz Cloud' },
   {
@@ -80,6 +117,14 @@ export function vectorFilter(type: string): { expr: boolean; example: string; di
   if (type === 'pinecone') return { expr: false, example: '{"lang": {"$eq": "en"}}' };
   if (type === 'elasticsearch' || type === 'opensearch') return { expr: false, example: '{"term": {"lang": "en"}}' };
   return { expr: false, example: '{"must": [{"key": "lang", "match": {"value": "en"}}]}' };
+}
+
+// docFeatures are what the document workspace offers on a database:
+// MongoDB aggregates and filters with JSON; DynamoDB runs PartiQL, filters
+// with conditions and keys items by their primary key.
+export function docFeatures(type: string): { aggregate: boolean; statement: boolean; sort: boolean; byFilter: boolean; filterExample: string } {
+  if (type === 'dynamodb') return { aggregate: false, statement: true, sort: false, byFilter: false, filterExample: `status = 'open' AND total > 10   ·   {"customer": "ada"}` };
+  return { aggregate: true, statement: false, sort: true, byFilter: true, filterExample: '{"status": "active", "age": {"$gt": 30}}' };
 }
 
 export function kind(type: string): DbKind | undefined {

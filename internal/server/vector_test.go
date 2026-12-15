@@ -234,7 +234,7 @@ func TestVector(t *testing.T) {
 		t.Fatalf("search: %s %v", msg, out)
 	}
 
-	if msg, _ := call("dataport_vector_collections", map[string]any{"connection": "shop"}); !strings.Contains(msg, "SQL database") {
+	if msg, _ := call("dataport_vector_collections", map[string]any{"connection": "shop"}); !strings.Contains(msg, "use dataport_query") {
 		t.Fatalf("vector tool on sql: %s", msg)
 	}
 

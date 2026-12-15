@@ -43,6 +43,11 @@ func CountSQL(d Driver, script string) (string, error) {
 
 	stmt := strings.TrimRight(strings.TrimSpace(stmts[0]), "; \t\n")
 
+	// CQL has no subqueries to count.
+	if _, ok := d.(cassandraDriver); ok {
+		return "", ErrNotCountable
+	}
+
 	// Only queries can be a subquery: SHOW, DESCRIBE, PRAGMA or EXPLAIN
 	// cannot.
 	kw := FirstKeyword(stmt, d.Dialect())
