@@ -2,7 +2,7 @@
 // A server reports which of them its build supports; the rest show as
 // unavailable with the reason.
 
-export type DbCategory = 'relational' | 'analytics' | 'embedded' | 'generic';
+export type DbCategory = 'relational' | 'analytics' | 'vector' | 'embedded' | 'generic';
 
 export interface DbKind {
   type: string;
@@ -19,6 +19,7 @@ export interface DbKind {
 export const categories: { key: DbCategory; labelKey: string }[] = [
   { key: 'relational', labelKey: 'picker.relational' },
   { key: 'analytics', labelKey: 'picker.analytics' },
+  { key: 'vector', labelKey: 'picker.vector' },
   { key: 'embedded', labelKey: 'picker.embedded' },
   { key: 'generic', labelKey: 'picker.generic' },
 ];
@@ -45,6 +46,19 @@ export const kinds: DbKind[] = [
   { type: 'oracle', label: 'Oracle', category: 'relational', hint: 'picker.hint.oracle', aliases: ['plsql', 'ora', 'autonomous'] },
   { type: 'clickhouse', label: 'ClickHouse', category: 'analytics', hint: 'picker.hint.clickhouse', aliases: ['ch', 'olap'] },
   { type: 'trino', label: 'Trino', category: 'analytics', hint: 'picker.hint.trino', aliases: ['presto', 'starburst', 'athena', 'hive', 'iceberg'], compatible: 'Presto, Starburst' },
+  { type: 'databricks', label: 'Databricks', category: 'analytics', hint: 'picker.hint.databricks', aliases: ['spark', 'delta', 'lakehouse', 'unity catalog', 'warehouse'] },
+  { type: 'qdrant', label: 'Qdrant', category: 'vector', hint: 'picker.hint.qdrant', aliases: ['vector', 'embedding', 'rag', 'similarity', 'qdrant cloud'] },
+  { type: 'milvus', label: 'Milvus', category: 'vector', hint: 'picker.hint.milvus', aliases: ['vector', 'embedding', 'rag', 'similarity', 'zilliz'], compatible: 'Zilliz Cloud' },
+  {
+    type: 'elasticsearch',
+    label: 'Elasticsearch',
+    category: 'vector',
+    hint: 'picker.hint.elasticsearch',
+    aliases: ['vector', 'embedding', 'knn', 'elastic', 'search', 'es', 'elastic cloud'],
+  },
+  { type: 'chroma', label: 'Chroma', category: 'vector', hint: 'picker.hint.chroma', aliases: ['chromadb', 'vector', 'embedding', 'rag', 'chroma cloud'] },
+  { type: 'pinecone', label: 'Pinecone', category: 'vector', hint: 'picker.hint.pinecone', aliases: ['vector', 'embedding', 'rag', 'similarity', 'serverless'] },
+  { type: 'opensearch', label: 'OpenSearch', category: 'vector', hint: 'picker.hint.opensearch', aliases: ['vector', 'embedding', 'knn', 'search', 'aws opensearch'] },
   { type: 'duckdb', label: 'DuckDB', category: 'embedded', hint: 'picker.hint.duckdb', aliases: ['duck', 'parquet', 'olap'] },
   { type: 'sqlite', label: 'SQLite', category: 'embedded', hint: 'picker.hint.sqlite', aliases: ['sqlite3', 'lite'] },
   {
@@ -56,6 +70,17 @@ export const kinds: DbKind[] = [
     compatible: 'Ingres, DB2, Informix, Teradata, SAP HANA',
   },
 ];
+
+// How a vector database writes a filter: a JSON object (Qdrant's
+// conditions, the Elasticsearch query DSL) or an expression (Milvus).
+// Chroma scores are distances, so its threshold is a maximum.
+export function vectorFilter(type: string): { expr: boolean; example: string; distance?: boolean } {
+  if (type === 'milvus') return { expr: true, example: 'lang == "en" and year > 2020' };
+  if (type === 'chroma') return { expr: false, example: '{"lang": "en"}', distance: true };
+  if (type === 'pinecone') return { expr: false, example: '{"lang": {"$eq": "en"}}' };
+  if (type === 'elasticsearch' || type === 'opensearch') return { expr: false, example: '{"term": {"lang": "en"}}' };
+  return { expr: false, example: '{"must": [{"key": "lang", "match": {"value": "en"}}]}' };
+}
 
 export function kind(type: string): DbKind | undefined {
   return kinds.find((k) => k.type === type);

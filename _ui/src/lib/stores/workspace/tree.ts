@@ -4,7 +4,8 @@ import type { ColumnInfo, ConnectionView, DbObject, Routine, TableStructure } fr
 import { withCredentials } from '@/lib/stores/credentials.svelte';
 import { errorMessage } from '@/lib/stores/toast.svelte';
 import { persist } from '@/lib/stores/workspace/persist';
-import { ws, type TreeNode } from '@/lib/stores/workspace/state.svelte';
+import { connection, isVector, ws, type TreeNode } from '@/lib/stores/workspace/state.svelte';
+import { vectorApi } from '@/lib/api/vector';
 
 export async function loadConnections() {
   try {
@@ -70,7 +71,13 @@ async function loadNode<T>(map: Record<string, TreeNode<T>>, key: string, fetche
   }
 }
 
+// loadSchemas lists a connection's schemas; for a vector database, its
+// collections, which take the place of schemas in the tree.
 export function loadSchemas(connId: string, force: Reload = false) {
+  if (isVector(connection(connId))) {
+    return loadNode(ws.schemas, connId, () =>
+      withCredentials(connId, () => vectorApi.collections(connId)).then((list) => list.map((c) => c.name).sort()), force);
+  }
   return loadNode(ws.schemas, connId, () => withCredentials(connId, () => api.get<string[]>(`/connections/${connId}/schemas`)), force);
 }
 

@@ -6,7 +6,7 @@
   import Modal from '@/lib/components/ui/Modal.svelte';
   import TablePicker from '@/lib/components/table/TablePicker.svelte';
   import DbIcon from '@/lib/components/ui/DbIcon.svelte';
-  import { connection, loadSchemas, refreshConnection, refreshSchema, ws, workspaceConnections } from '@/lib/stores/workspace.svelte';
+  import { connection, loadSchemas, refreshConnection, refreshSchema, ws, sqlConnections } from '@/lib/stores/workspace.svelte';
   import { closeToolDialog } from '@/lib/stores/dialogs.svelte';
   import { serverMessage } from '@/lib/i18n/index.svelte';
   import type { TransferProgress } from '@/lib/api/types';
@@ -21,7 +21,7 @@
 
   let schema = $state(initialSchema);
   let selected = $state<string[]>([...tables]);
-  const targets = $derived(workspaceConnections().filter((c) => !c.read_only));
+  const targets = $derived(sqlConnections().filter((c) => !c.read_only));
   let targetId = $state('');
   let targetSchema = $state('');
   let create = $state(true);

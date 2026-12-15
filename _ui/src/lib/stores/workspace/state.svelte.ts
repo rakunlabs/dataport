@@ -2,7 +2,7 @@ import type { ColumnInfo, ConnectionView, DbObject, ExecResult, ProcessList, Rou
 import type { EditState } from '@/lib/stores/edits.svelte';
 import type { Notebook, NotebookResult } from '@/lib/api/notebooks';
 
-export type TabKind = 'query' | 'table' | 'settings' | 'diagram' | 'docs' | 'docsHub' | 'processes' | 'users' | 'notebooks' | 'notebook';
+export type TabKind = 'query' | 'table' | 'settings' | 'diagram' | 'docs' | 'docsHub' | 'processes' | 'users' | 'notebooks' | 'notebook' | 'vector';
 
 export interface Tab {
   notebook?: Notebook;
@@ -64,6 +64,25 @@ export interface Tab {
   // A process list tab's last list and filters, kept while other tabs are
   // shown so coming back does not read the list again. Not persisted.
   processes?: ProcessView;
+  // A vector collection tab's queries and results; not persisted.
+  vector?: VectorView;
+}
+
+export interface VectorView {
+  mode: 'browse' | 'search';
+  filter: string;
+  limit: number;
+  withVectors: boolean;
+  // Search by a typed vector, or by a stored point's id.
+  by: 'vector' | 'id';
+  query: string;
+  using: string;
+  threshold: string;
+  points: import('@/lib/api/types').VectorPoint[];
+  // Offset of the next browse page; null after the last.
+  next: unknown;
+  ran: boolean;
+  count?: number;
 }
 
 export interface ProcessView {
@@ -118,8 +137,18 @@ export function workspaceConnections(): ConnectionView[] {
   return ws.connections.filter((c) => !c.hide_workspace && !c.notebook_only);
 }
 
+// isVector tells a vector database, which opens collections instead of SQL.
+export function isVector(c: ConnectionView | undefined): boolean {
+  return c?.kind === 'vector';
+}
+
+// sqlConnections are the workspace connections that run SQL.
+export function sqlConnections(): ConnectionView[] {
+  return workspaceConnections().filter((c) => !isVector(c));
+}
+
 export function notebookConnections(): ConnectionView[] {
-  return ws.connections.filter((c) => !c.hide_notebooks);
+  return ws.connections.filter((c) => !c.hide_notebooks && !isVector(c));
 }
 
 export function mcpConnections(): ConnectionView[] {

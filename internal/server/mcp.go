@@ -197,6 +197,8 @@ func mcpInstructions(cfg config.MCP, readOnly, notebooks bool) string {
 	b.WriteString("If truncated is true you see part of the result: narrow it with WHERE, LIMIT or aggregates.\n")
 	b.WriteString("- Each call runs in one transaction managed by dataport; BEGIN, COMMIT and ROLLBACK are refused.\n")
 	b.WriteString("- For a slow query, read its plan with " + mcpToolPrefix + "explain before rewriting it.\n")
+	b.WriteString("- Connections of kind vector (Qdrant, Milvus, Elasticsearch, OpenSearch, Chroma, Pinecone) run no SQL: use " + mcpToolPrefix + "vector_collections, " +
+		mcpToolPrefix + "vector_describe_collection, " + mcpToolPrefix + "vector_scroll and " + mcpToolPrefix + "vector_search there.\n")
 
 	if readOnly {
 		b.WriteString("- This token is read-only: no write tool is available. If the user needs a change, tell them to make it in dataport.\n")

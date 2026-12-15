@@ -151,6 +151,7 @@ var ErrPeerGone = errors.New("the replica holding this connection left the clust
 // it across replicas.
 var sentinels = map[string]error{
 	"unsupported":      engine.ErrUnsupported,
+	"not_sql":          engine.ErrNotSQL,
 	"read_only":        engine.ErrReadOnly,
 	"no_processes":     engine.ErrNoProcesses,
 	"tx_lost":          engine.ErrTxLost,

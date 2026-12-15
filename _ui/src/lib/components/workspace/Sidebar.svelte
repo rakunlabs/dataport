@@ -1,11 +1,12 @@
 <script lang="ts">
   import { session } from '@/lib/stores/session.svelte';
   import { t } from '@/lib/i18n/index.svelte';
-  import { ChevronRight, Folder, FolderOpen, Table2, KeyRound, Key, RefreshCw, Search, Lock, FilePlus2, LoaderCircle, TriangleAlert, X, ChevronsLeft } from '@lucide/svelte';
+  import { Boxes, ChevronRight, Folder, FolderOpen, Table2, KeyRound, Key, RefreshCw, Search, Lock, FilePlus2, LoaderCircle, TriangleAlert, X, ChevronsLeft } from '@lucide/svelte';
   import DbIcon from '@/lib/components/ui/DbIcon.svelte';
   import TreeMenu, { type MenuItem } from '@/lib/components/workspace/TreeMenu.svelte';
   import {
     connectionMenu as connectionItems,
+    collectionMenu,
     groupMenu as groupItemsMenu,
     groups,
     kindIcon,
@@ -17,7 +18,7 @@
     showGroup as showGroupFor,
     type GroupKey,
   } from '@/lib/components/workspace/treeMenus';
-  import { loadColumns, loadObjects, loadRoutines, loadSchemas, openQueryTab, openTableTab, refreshConnection, toggle, ws, activeTab, workspaceConnections, startWorkspace, dropConnectionCache } from '@/lib/stores/workspace.svelte';
+  import { loadColumns, loadObjects, loadRoutines, loadSchemas, openQueryTab, openTableTab, openVectorTab, isVector, refreshConnection, toggle, ws, activeTab, workspaceConnections, startWorkspace, dropConnectionCache } from '@/lib/stores/workspace.svelte';
   import { askCredentials, forgetCredentials } from '@/lib/stores/credentials.svelte';
   import { errorMessage, toast } from '@/lib/stores/toast.svelte';
   import type { ConnectionView, DbObject, Routine } from '@/lib/api/types';
@@ -72,7 +73,7 @@
   $effect(() => {
     if (!f) return;
     for (const c of workspaceConnections()) {
-      if (!ws.expanded[c.id]) continue;
+      if (!ws.expanded[c.id] || isVector(c)) continue;
       for (const schema of ws.schemas[c.id]?.items ?? []) openSchema(c.id, schema);
     }
   });
@@ -203,7 +204,9 @@
         {/if}
 
         <span class="hidden shrink-0 items-center group-hover:flex">
-          <button class="icon-btn size-5" title={t('sidebar.newQuery')} onclick={() => openQueryTab(c.id)}><FilePlus2 size={12} /></button>
+          {#if !isVector(c)}
+            <button class="icon-btn size-5" title={t('sidebar.newQuery')} onclick={() => openQueryTab(c.id)}><FilePlus2 size={12} /></button>
+          {/if}
           <button class="icon-btn size-5" title={t('sidebar.refresh')} onclick={() => refreshConnection(c.id)}><RefreshCw size={12} /></button>
         </span>
       </div>
@@ -215,6 +218,25 @@
           <div class="flex items-start gap-1.5 py-1 pr-2 pl-8 text-xs text-danger"><TriangleAlert size={12} class="mt-0.5 shrink-0" /> {schemas.error}</div>
         {/if}
 
+        {#if isVector(c)}
+          <!-- A vector database lists its collections where schemas go. -->
+          {#each (schemas?.items ?? []).filter((n) => !f || n.toLowerCase().includes(f)) as name (name)}
+            {@const selected = current?.kind === 'vector' && current.connectionId === c.id && current.table === name}
+            <button
+              class="{row} pl-[22px] {selected ? 'bg-row-active hover:bg-row-active' : ''}"
+              onclick={() => openVectorTab(c.id, name)}
+              oncontextmenu={(e) => showMenu(e, collectionMenu(c, name))}
+              role="treeitem"
+              aria-selected={selected}
+              title={name}
+            >
+              <Boxes size={14} class="shrink-0 text-obj-table" />
+              <span class="truncate {selected ? 'font-medium text-fg' : 'text-fg'}">{name}</span>
+            </button>
+          {:else}
+            {#if schemas?.loaded}<div class="py-1 pr-2 pl-8 text-xs text-faint">{f ? t('sidebar.noMatch') : t('vector.noCollections')}</div>{/if}
+          {/each}
+        {:else}
         {#each schemas?.items ?? [] as schema (schema)}
           {@const skey = `${c.id}|${schema}`}
           {@const sopen = ws.expanded[skey] || !!f}
@@ -325,6 +347,7 @@
             {/if}
           {/if}
         {/each}
+        {/if}
       {/if}
     {/each}
   </div>

@@ -201,6 +201,18 @@ func (m *Manager) SetDefaults(defaults store.Limits, idle time.Duration) {
 
 // Test opens a fresh connection with the given settings and pings it.
 func (m *Manager) Test(ctx context.Context, c *store.Connection, password string) error {
+	if e, ok := externals[c.DBType]; ok && e.Test != nil {
+		pc, err := m.withProxy(c)
+		if err != nil {
+			return err
+		}
+
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+
+		return e.Test(ctx, pc, password)
+	}
+
 	d, err := DriverFor(c)
 	if err != nil {
 		return err

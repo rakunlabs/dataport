@@ -45,6 +45,8 @@ import {
   disconnect,
   openTool,
   setSelfReadOnly,
+  isVector,
+  openVectorTab,
 } from '@/lib/stores/workspace.svelte';
 import { openToolDialog } from '@/lib/stores/dialogs.svelte';
 import { supportsUsers } from '@/lib/helper/userSql';
@@ -148,8 +150,10 @@ export async function showDefinition(c: ConnectionView, schema: string, r: Routi
 export function connectionMenu(c: ConnectionView): MenuItem[] {
   const ro = c.read_only;
   const connected = !!ws.schemas[c.id];
+  // A vector database has collections, not SQL: the SQL tools do not apply.
+  const sql = !isVector(c);
   return [
-    { label: t('tree.newQuery'), icon: FilePlus2, action: () => openQueryTab(c.id) },
+    { label: t('tree.newQuery'), icon: FilePlus2, hidden: !sql, action: () => openQueryTab(c.id) },
     { label: t('tree.copyName'), icon: Copy, action: () => copyText(c.name) },
     { label: t('sidebar.refresh'), icon: RefreshCw, action: () => refreshConnection(c.id) },
     { label: t('tree.disconnect'), icon: Unplug, hidden: !connected, action: () => closeConnection(c) },
@@ -159,21 +163,30 @@ export function connectionMenu(c: ConnectionView): MenuItem[] {
       hidden: !c.can_write,
       action: () => toggleReadOnly(c),
     },
-    { sep: true },
+    { sep: true, hidden: !sql },
     { label: t('tree.processes'), icon: Activity, hidden: !processTypes.has(c.db_type), action: () => openTool('processes', c.id) },
     { label: t('tree.users'), icon: UsersRound, hidden: !supportsUsers(c.db_type), action: () => openTool('users', c.id) },
-    { sep: true },
-    { label: t('tree.export'), icon: Download, action: () => openToolDialog('export', c.id) },
-    { label: t('tree.import'), icon: Upload, hidden: ro, action: () => openToolDialog('import', c.id) },
-    { label: t('tree.transfer'), icon: ArrowRightLeft, action: () => openToolDialog('transfer', c.id) },
+    { sep: true, hidden: !sql },
+    { label: t('tree.export'), icon: Download, hidden: !sql, action: () => openToolDialog('export', c.id) },
+    { label: t('tree.import'), icon: Upload, hidden: ro || !sql, action: () => openToolDialog('import', c.id) },
+    { label: t('tree.transfer'), icon: ArrowRightLeft, hidden: !sql, action: () => openToolDialog('transfer', c.id) },
     { sep: true },
     {
       label: t('tree.createSchema'),
       icon: Plus,
-      hidden: ro || !sqlx.hasSchemas(c.db_type),
+      hidden: ro || !sql || !sqlx.hasSchemas(c.db_type),
       action: () => review(c, t('tree.createSchema'), sqlx.createSchemaSQL(c.db_type), false, ''),
     },
     { label: t('tree.collapse'), action: () => collapse(c.id) },
+  ];
+}
+
+// collectionMenu is the menu of a vector database's collection.
+export function collectionMenu(c: ConnectionView, name: string): MenuItem[] {
+  return [
+    { label: t('vector.open'), icon: FilePlus2, action: () => openVectorTab(c.id, name) },
+    { label: t('tree.copyName'), icon: Copy, action: () => copyText(name) },
+    { label: t('sidebar.refresh'), icon: RefreshCw, action: () => refreshConnection(c.id) },
   ];
 }
 

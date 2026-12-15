@@ -19,7 +19,7 @@
     type AIProposal,
     type AINavigate,
   } from '@/lib/stores/assistant.svelte';
-  import { activeTab, ws, persist, workspaceConnections, openTableTab, openDocs, openDiagram, openQueryTab, loadSchemas } from '@/lib/stores/workspace.svelte';
+  import { activeTab, ws, persist, sqlConnections, openTableTab, openDocs, openDiagram, openQueryTab, loadSchemas } from '@/lib/stores/workspace.svelte';
   import { session } from '@/lib/stores/session.svelte';
   import { editorOf } from '@/lib/stores/editors.svelte';
   import { markdown } from '@/lib/helper/markdown';
@@ -172,7 +172,7 @@
 
   // go opens what the model offered, if the connection is still the user's.
   function go(l: AINavigate) {
-    const c = workspaceConnections().find((x) => x.name === l.connection || x.id === l.connection) ?? workspaceConnections().find((x) => x.name.toLowerCase() === l.connection.toLowerCase());
+    const c = sqlConnections().find((x) => x.name === l.connection || x.id === l.connection) ?? sqlConnections().find((x) => x.name.toLowerCase() === l.connection.toLowerCase());
     if (!c) {
       toast(t('assistant.noConnection', { name: l.connection }), 'error');
       return;

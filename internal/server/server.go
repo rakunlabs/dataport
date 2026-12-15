@@ -174,6 +174,15 @@ func New(cfg *config.Config, st *store.Store, au *auth.Auth, ci *crypto.Cipher, 
 	user.POST("/connections/{id}/generate/preview", s.generatePreview)
 	user.POST("/connections/{id}/edits", s.applyEdits)
 	user.POST("/connections/{id}/edits/preview", s.previewEdits)
+	user.GET("/connections/{id}/vector/collections", s.vectorCollections)
+	// The collection goes in the query: names may hold a slash, as
+	// Pinecone's index/namespace.
+	user.GET("/connections/{id}/vector/collection", s.vectorCollection)
+	user.POST("/connections/{id}/vector/scroll", s.vectorScroll)
+	user.POST("/connections/{id}/vector/search", s.vectorSearch)
+	user.POST("/connections/{id}/vector/count", s.vectorCount)
+	user.POST("/connections/{id}/vector/upsert", s.vectorUpsert)
+	user.POST("/connections/{id}/vector/delete", s.vectorDelete)
 	user.GET("/queries", s.listRuns)
 	user.POST("/queries/{queryID}/cancel", s.cancelQuery)
 	user.POST("/connections/{id}/tx", s.endTx)

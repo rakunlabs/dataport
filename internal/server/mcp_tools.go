@@ -18,7 +18,9 @@ type mcpConnection struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	DBType      string `json:"db_type" jsonschema:"database type, which decides the SQL dialect"`
-	Database    string `json:"database,omitempty"`
+	// Kind is sql, or vector for databases the vector tools serve.
+	Kind     string `json:"kind" jsonschema:"sql for the SQL tools, vector for the dataport_vector_* tools"`
+	Database string `json:"database,omitempty"`
 	// Access is what you may do there: read, write (data) or ddl (data and
 	// schema).
 	Access     store.MCPMode `json:"access" jsonschema:"read, write (change data) or ddl (change data and schema)"`
@@ -182,7 +184,8 @@ func (s *Server) registerMCPTools(server *mcp.Server, readOnly, notebooks, docs 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        mcpToolPrefix + "list_connections",
 		Annotations: ro("List connections"),
-		Description: "List the databases the user lets you use: name, database type (the SQL dialect), your access " +
+		Description: "List the databases the user lets you use: name, database type (the SQL dialect), kind (sql, or vector for the " +
+			mcpToolPrefix + "vector_* tools), your access " +
 			"(read, write data, or ddl to also change the schema) and whether it is a production database. " +
 			"Call this first; every other tool takes a connection name.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listConnectionsOut, error) {
@@ -407,6 +410,8 @@ func (s *Server) registerMCPTools(server *mcp.Server, readOnly, notebooks, docs 
 	if notebooks {
 		s.registerNotebookReadTools(server)
 	}
+
+	s.registerVectorTools(server, readOnly)
 
 	// A tool that can never succeed only makes the model try it; read-only
 	// tokens do not get one. The engine still enforces the grant either way.

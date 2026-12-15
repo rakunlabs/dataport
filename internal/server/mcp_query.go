@@ -188,6 +188,10 @@ func toMCPResult(rs *engine.ResultSet, maxChars int) mcpResult {
 // mcpEngineError hides the host and other connection details from the
 // model, as the workspace does for regular users.
 func mcpEngineError(err error) error {
+	if errors.Is(err, engine.ErrNotSQL) {
+		return errors.New("this connection is a vector database; use the " + mcpToolPrefix + "vector_* tools")
+	}
+
 	var connErr *engine.ConnError
 	if errors.As(err, &connErr) {
 		slog.Warn("target database unreachable", "error", err)

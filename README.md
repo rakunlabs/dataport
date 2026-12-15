@@ -26,7 +26,9 @@ what was shared with them, without ever seeing hosts or passwords.
 ## Features
 
 - **Databases:** PostgreSQL, MySQL/MariaDB, SQL Server, Oracle, ClickHouse,
-  Trino, SQLite, DuckDB and ODBC.
+  Trino, Databricks, SQLite, DuckDB and ODBC; vector databases (Qdrant,
+  Milvus, Elasticsearch, OpenSearch, Chroma, Pinecone) with their own collection browser and
+  similarity search.
 - **Access:** connections shared with users and groups, read-only or
   read-write. Production connections ask before every write. SSO (OIDC) with
   role and group sync.

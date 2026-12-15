@@ -41,7 +41,9 @@ with their own database account.
   column, foreign keys from existing rows, mugo templates, seeds).
 - Admin: connections, users, groups, SSO providers, query log.
 - Databases: PostgreSQL, MySQL/MariaDB, SQL Server, Oracle, ClickHouse, Trino,
-  SQLite and DuckDB files, and anything with an ODBC driver.
+  Databricks, SQLite and DuckDB files, and anything with an ODBC driver;
+  Qdrant, Milvus, Elasticsearch, OpenSearch, Chroma and Pinecone as vector
+  databases (collections and similarity search).
 - MCP endpoint: agents work as the user of a personal access token and can
   read, run, save, publish and share the user's notebooks under the same rules.
 - Notebooks: server-saved SQL cells across connections, typed parameters,

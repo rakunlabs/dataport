@@ -63,6 +63,10 @@ func register(d Driver) {
 func GetDriver(dbType string) (Driver, error) {
 	d, ok := drivers[dbType]
 	if !ok {
+		if _, ext := externals[dbType]; ext {
+			return nil, notSQL(dbType)
+		}
+
 		return nil, fmt.Errorf("%w: %s", ErrUnsupported, dbType)
 	}
 
@@ -139,6 +143,10 @@ type ConnectionChecker interface {
 // CheckConnection reports the first setting the driver of c cannot work
 // without.
 func CheckConnection(c *store.Connection) error {
+	if e, ok := externals[c.DBType]; ok {
+		return checkExternal(e, c)
+	}
+
 	d, err := DriverFor(c)
 	if err != nil {
 		return err
@@ -191,7 +199,9 @@ func hostOptional(d Driver, c *store.Connection) bool {
 }
 
 type DriverInfo struct {
-	Type        string `json:"type"`
+	Type string `json:"type"`
+	// Kind is sql, or the kind of an external database such as vector.
+	Kind        string `json:"kind"`
 	DefaultPort int    `json:"default_port"`
 	Target      string `json:"target"`
 	// Transactional is false when every statement takes effect on its own;
@@ -202,6 +212,8 @@ type DriverInfo struct {
 	Available bool `json:"available"`
 	// Proxy is set when the database can be reached through a SOCKS5 proxy.
 	Proxy bool `json:"proxy"`
+	// HostOptional is set for services with a fixed address, such as Pinecone.
+	HostOptional bool `json:"host_optional,omitempty"`
 	// Params is set when the "params" option takes extra driver parameters.
 	Params bool `json:"params"`
 }
@@ -229,11 +241,11 @@ func Drivers() []DriverInfo {
 
 	slices.SortFunc(list, func(a, b DriverInfo) int { return strings.Compare(a.Type, b.Type) })
 
-	return list
+	return append(list, externalInfos()...)
 }
 
 func Info(d Driver) DriverInfo {
-	return DriverInfo{Type: d.Type(), DefaultPort: d.DefaultPort(), Target: target(d), Transactional: transactional(d), Available: available(d), Proxy: SupportsProxy(d.Type()), Params: paramDeny[d.Type()] != nil}
+	return DriverInfo{Type: d.Type(), Kind: KindSQL, DefaultPort: d.DefaultPort(), Target: target(d), Transactional: transactional(d), Available: available(d), Proxy: SupportsProxy(d.Type()), Params: paramDeny[d.Type()] != nil}
 }
 
 // Editable reports whether rows of the database can be edited in the grid.

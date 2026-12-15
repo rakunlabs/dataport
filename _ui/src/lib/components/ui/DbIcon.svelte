@@ -14,6 +14,12 @@
     oracle: 'oracle',
     clickhouse: 'clickhouse',
     trino: 'trino',
+    databricks: 'databricks',
+    qdrant: 'qdrant',
+    milvus: 'milvus',
+    elasticsearch: 'elasticsearch',
+    opensearch: 'opensearch',
+    chroma: 'chroma',
     duckdb: 'duckdb',
     sqlite: 'sqlite',
   };

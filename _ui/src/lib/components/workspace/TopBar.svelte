@@ -5,7 +5,7 @@
   import Logo from '@/lib/components/ui/Logo.svelte';
   import { logout, session } from '@/lib/stores/session.svelte';
   import { cycleTheme, theme, themeLabels } from '@/lib/stores/theme.svelte';
-  import { activeTab, openQueryTab, openSettings, openNotebooks, openDocsHub, ws, workspaceConnections } from '@/lib/stores/workspace.svelte';
+  import { activeTab, openQueryTab, openSettings, openNotebooks, openDocsHub, ws, sqlConnections } from '@/lib/stores/workspace.svelte';
   import { i18n, locales, setLocale, t, type Locale } from '@/lib/i18n/index.svelte';
   import PasswordDialog from '@/lib/components/dialogs/PasswordDialog.svelte';
 
@@ -21,7 +21,7 @@
 
   function newQuery() {
     // Settings, notebooks and the docs page have no connection of their own.
-    const visible = workspaceConnections();
+    const visible = sqlConnections();
     const own = activeTab()?.connectionId;
     const conn = own && visible.some((c) => c.id === own) ? own : visible[0]?.id;
     if (conn) openQueryTab(conn);
@@ -46,7 +46,7 @@
     </span>
   </a>
 
-  <button class="btn" onclick={newQuery} disabled={workspaceConnections().length === 0}>
+  <button class="btn" onclick={newQuery} disabled={sqlConnections().length === 0}>
     <FilePlus2 size={14} /> {t('app.newQuery')}
   </button>
 

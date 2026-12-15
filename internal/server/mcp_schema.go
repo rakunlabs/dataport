@@ -51,6 +51,7 @@ func (s *Server) mcpConnections(ctx context.Context, caller *mcpCaller) ([]mcpCo
 			Name:        c.Name,
 			Description: c.Description,
 			DBType:      c.DBType,
+			Kind:        engine.KindOf(c.DBType),
 			Database:    c.Database,
 			Access:      mode,
 			Writable:    mode.AtLeast(store.MCPWrite),

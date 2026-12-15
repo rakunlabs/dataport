@@ -299,8 +299,8 @@ non-admins only see the personal part.
   result of its own. A dialog offers the options the database has: on
   PostgreSQL `ANALYZE`, `VERBOSE`, `COSTS`, `BUFFERS`, `TIMING`,
   `SETTINGS`, `WAL`, `SUMMARY` and text or JSON; on MySQL and MariaDB
-  analyze and JSON; on Trino analyze and verbose; DuckDB analyze; ClickHouse
-  verbose actions; SQL Server the estimated `SHOWPLAN` as text or XML;
+  analyze and JSON; on Trino analyze and verbose; DuckDB analyze; Databricks
+  `EXPLAIN FORMATTED`, or `EXTENDED` with verbose; ClickHouse verbose actions; SQL Server the estimated `SHOWPLAN` as text or XML;
   Oracle `DBMS_XPLAN`; SQLite `EXPLAIN QUERY PLAN`. A JSON plan of
   PostgreSQL shows as a tree with times, actual and estimated rows and the
   share of each step, the heaviest marked; text plans highlight costs,
@@ -846,6 +846,9 @@ port, a file, or an ODBC connection string.
 | Oracle (go-ora, no Instant Client) | `SET TRANSACTION READ ONLY`, no database links | yes | both |
 | ClickHouse | server setting `readonly=2` | no (no transactions) | both |
 | Trino / Presto | read-only transaction; writes run in autocommit | no | both |
+| Qdrant, Milvus / Zilliz, Chroma, Pinecone (vector databases, REST API) | read-only grants refuse writes before they are sent | no (own workspace) | both |
+| Elasticsearch, OpenSearch (vector search on indices) | read-only grants refuse writes before they are sent | no (own workspace) | both |
+| Databricks (SQL warehouse or cluster) | statement checks only (no transactions); give the token only the grants it needs | no | both |
 | SQLite (file) | `PRAGMA query_only`, `mode=ro` for read-only connections; no `ATTACH` | yes | both |
 | DuckDB (file) | `access_mode=read_only`; external access off and configuration locked | yes | `dataport-cgo` |
 | ODBC (Ingres, DB2, Informix, Teradata, HANA…) | statement checks, always rolled back | yes | `dataport-cgo` |
@@ -874,6 +877,53 @@ the picker as unavailable.
   line holding only `/`, as in SQL*Plus.
 - **Trino**: the database field is the catalog. A username is required;
   a password needs TLS.
+- **Databricks**: the host is the workspace host name and *HTTP path* comes
+  from the warehouse's *Connection details*. The database field is the
+  catalog (optional; the workspace default otherwise). Sign in with a
+  personal access token, or choose *Service principal (OAuth)* and give the
+  client id and secret. Schemas, tables and columns come from Unity Catalog's
+  `information_schema`; the legacy `hive_metastore` catalog is read with
+  `SHOW SCHEMAS`, `SHOW TABLES` and `DESCRIBE TABLE`. Statements run one by one
+  without a transaction, so a read-only grant is only as strict as the
+  statement checks: use a token whose own grants match the connection.
+- **Qdrant** is a vector database: it opens in a workspace of its own instead
+  of the SQL editor. The tree lists its collections; a collection tab browses
+  points with a Qdrant JSON filter (`{"must": [...]}`), counts them, and runs
+  similarity searches by vector or by a stored point's id, with a named vector
+  and a score threshold. Writable connections add or replace points (JSON) and
+  delete selected points or every point a filter matches; production asks
+  first. Every scroll, search and write goes to the query log as a short
+  description. The password is the API key; a host written as `https://…`
+  turns TLS on. A request takes at most 1000 points and 4 MB.
+- **Milvus** (2.4 and later, and Zilliz Cloud) opens the same way, over its
+  RESTful API v2 on port 19530. The database field is the Milvus database
+  (empty for `default`); sign in with a username and password, or put a
+  Zilliz API key in the password alone. Filters are Milvus expressions, such
+  as `lang == "en" and year > 2020`. The primary key is a point's id, vector
+  fields its vector, every other field (dynamic ones too) its payload. A
+  listing pages through at most 16384 points; a collection must be loaded to
+  be searched, and reads follow its consistency level.
+- **Elasticsearch and OpenSearch** show their indices as collections, the
+  documents as points: `_id`, the `dense_vector` (Elasticsearch 8) or
+  `knn_vector` (OpenSearch) fields as vectors, the rest of `_source` as the
+  payload, and the mapped fields as the indexed ones. Filters are query DSL
+  objects, such as `{"term": {"lang": "en"}}`; the score threshold is
+  `min_score`. A username signs in with basic authentication; a password
+  alone is an API key. Indices without vector fields can be browsed too.
+  Listings page through at most 10000 documents (`index.max_result_window`).
+- **Chroma** (1.x and Chroma Cloud, API v2, port 8000): the database field is
+  `tenant/database`, or a database of the default tenant; empty is
+  `default_tenant/default_database`. A password alone is a token
+  (`x-chroma-token`); with a username, basic authentication. A record's
+  metadata is the payload and its document the payload's `document`. Filters
+  are where clauses on the metadata, such as `{"lang": "en"}`. Scores are
+  distances: smaller is nearer, and the threshold is a maximum distance.
+- **Pinecone** needs no host: indexes are read from api.pinecone.io (or the
+  host given, such as Pinecone Local) and each is reached at its own host.
+  The password is the API key. An index is a collection, and each namespace
+  besides the default one a collection `index/namespace`. Filters are
+  metadata filters, such as `{"lang": {"$eq": "en"}}`. Listing points needs a
+  serverless index and takes no filter, nor does counting; searches do.
 - **SQLite and DuckDB** open files on the dataport server, only inside
   `DATAPORT_QUERY_FILE_DIR`. Paths outside it, symlinks leading out of it and
   the data directory are refused; the file must exist.
@@ -978,6 +1028,17 @@ definition, row estimates and the columns of related tables),
 `dataport_schema_report` (the documentation's map and anomalies of a whole
 schema), `dataport_query` (read-only, rolled back) and `dataport_execute`
 (only for tokens that may write).
+
+Vector connections (`kind: vector` in `dataport_list_connections`: Qdrant,
+Milvus, Elasticsearch, OpenSearch, Chroma and Pinecone) have tools
+of their own: `dataport_vector_collections`, `dataport_vector_describe_collection`
+(vectors with size and distance, point count, indexed payload fields),
+`dataport_vector_scroll` (points with a payload filter, a page at a time) and
+`dataport_vector_search` (nearest points to a vector or a stored point). Tokens
+that may write also get `dataport_vector_upsert` and `dataport_vector_delete`,
+which need *write* agent access on the connection and the user's confirmation
+on production connections. The SQL tools refuse vector connections and point
+to these. dataport does not compute embeddings: the agent passes the vector.
 
 **Search index push over MCP.** Administrators, with a token not tied to one
 connection, also get tools to keep up what the push to a search index tells

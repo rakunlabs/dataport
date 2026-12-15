@@ -9,7 +9,7 @@
   import ResultPanel from '@/lib/components/result/ResultPanel.svelte';
   import RunTimer from '@/lib/components/result/RunTimer.svelte';
   import DbIcon from '@/lib/components/ui/DbIcon.svelte';
-  import { cancel, cancelPending, connection, endTx, explain, explainOptions, exportQuery, loadColumns, loadObjects, loadSchemas, persist, run, runInNewTab, saveExplainOptions, saveTab, setManualTx, setSelfReadOnly, openNotebook, ws, workspaceConnections, type Tab } from '@/lib/stores/workspace.svelte';
+  import { cancel, cancelPending, connection, endTx, explain, explainOptions, exportQuery, loadColumns, loadObjects, loadSchemas, persist, run, runInNewTab, saveExplainOptions, saveTab, setManualTx, setSelfReadOnly, openNotebook, ws, sqlConnections, type Tab } from '@/lib/stores/workspace.svelte';
   import type { SqlCatalog } from '@/lib/components/editor/editorSetup';
   import type { InlineState } from '@/lib/components/editor/inlineComplete';
   import { defaultSchemas } from '@/lib/helper/sourceTable';
@@ -405,7 +405,7 @@
     <label class="relative flex min-w-24 shrink items-center">
       <span class="pointer-events-none absolute left-2 flex">{#if conn}<DbIcon type={conn.db_type} size={12} />{/if}</span>
       <select class="input h-[26px] w-auto min-w-0 max-w-64 truncate pl-7 text-sm" value={tab.connectionId} onchange={changeConnection} disabled={tab.running || tab.txOpen} title={tab.txOpen ? t('tx.connectionLocked') : undefined} aria-label={t('query.connection')}>
-        {#each workspaceConnections() as c (c.id)}
+        {#each sqlConnections() as c (c.id)}
           <option value={c.id}>{c.name}</option>
         {/each}
       </select>

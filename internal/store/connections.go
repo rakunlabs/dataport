@@ -140,6 +140,9 @@ type ConnectionView struct {
 	// connections, MyLimits are the user's overrides.
 	Limits   *Limits `json:"limits,omitempty"`
 	MyLimits *Limits `json:"my_limits,omitempty"`
+	// Kind is sql, or the kind of a database that runs no SQL, such as
+	// vector; it decides the workspace the connection opens in.
+	Kind string `json:"kind,omitempty"`
 	// Editable is set when rows can be edited in the grid, which needs
 	// transactions.
 	Editable bool `json:"editable"`

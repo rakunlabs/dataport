@@ -41,6 +41,7 @@ func (s *Server) listMyConnections(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		v.Kind = engine.KindOf(v.DBType)
 		v.Editable = engine.Editable(v.DBType)
 		v.ManualTx = engine.ManualTx(v.DBType) && !v.ReadOnly
 		if sup := engine.ExplainSupportFor(v.DBType); sup.Supported {

@@ -20,6 +20,8 @@ export interface ConnectionView {
   // user's overrides.
   limits?: Limits;
   my_limits?: Limits;
+  // sql, or vector for a vector database such as Qdrant.
+  kind?: 'sql' | 'vector';
   // Rows can be edited in the grid; needs transactions.
   editable?: boolean;
   // A query tab may keep a transaction open over several runs.
@@ -97,6 +99,10 @@ export type DriverTarget = 'network' | 'file' | 'dsn';
 
 export interface DriverInfo {
   type: string;
+  // sql, or vector for a vector database.
+  kind?: string;
+  // A cloud service with a fixed address, which needs no host.
+  host_optional?: boolean;
   default_port: number;
   target: DriverTarget;
   transactional: boolean;

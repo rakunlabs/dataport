@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rakunlabs/dataport/internal/engine"
 	"github.com/rakunlabs/dataport/internal/store"
 )
 
@@ -568,8 +569,9 @@ func (s *Server) adminListDocConnections(w http.ResponseWriter, r *http.Request)
 	out := []docConnectionView{}
 
 	for _, c := range conns {
-		// Personal connections hold their owner's own account.
-		if c.OwnerID != "" {
+		// Personal connections hold their owner's own account; vector
+		// databases have no schema to document.
+		if c.OwnerID != "" || engine.KindOf(c.DBType) != engine.KindSQL {
 			continue
 		}
 

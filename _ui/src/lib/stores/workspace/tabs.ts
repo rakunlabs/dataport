@@ -123,6 +123,24 @@ export function openTableTab(connectionId: string, schema: string, table: string
   return tab;
 }
 
+// openVectorTab shows a collection of a vector database, one tab per
+// collection.
+export function openVectorTab(connectionId: string, collection: string) {
+  const existing = ws.tabs.find((t) => t.kind === 'vector' && t.connectionId === connectionId && t.table === collection);
+  if (existing) {
+    ws.activeId = existing.id;
+    return existing;
+  }
+
+  const tab = baseTab('vector', connectionId);
+  tab.title = collection;
+  tab.table = collection;
+  ws.tabs.push(tab);
+  ws.activeId = tab.id;
+  persist();
+  return ws.tabs[ws.tabs.length - 1];
+}
+
 // openDiagram shows the ER diagram of a schema, one tab per schema: from
 // the live catalog, or with fromDocs from the saved documentation.
 export function openDiagram(connectionId: string, schema: string, fromDocs = false) {

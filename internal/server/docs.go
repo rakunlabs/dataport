@@ -472,7 +472,7 @@ func (s *Server) listDocs(w http.ResponseWriter, r *http.Request) {
 	// others, so the page leaves them out.
 	blocked := map[string]docPatterns{}
 	for _, g := range grants {
-		if g.Connection.NotebookOnly {
+		if g.Connection.NotebookOnly || engine.KindOf(g.Connection.DBType) != engine.KindSQL {
 			continue
 		}
 		seen := map[string]bool{}

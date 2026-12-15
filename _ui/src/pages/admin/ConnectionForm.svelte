@@ -71,16 +71,27 @@
 
   const driver = $derived(drivers.find((d) => d.type === form.db_type));
   const target = $derived(driver?.target ?? 'network');
-  // Trino, Oracle and the file databases call the database field differently.
+  // Trino, Databricks, Oracle and the file databases call the database field
+  // differently.
   const databaseLabel = $derived(
     target === 'file'
       ? t('admin.conn.filePath')
-      : form.db_type === 'trino'
+      : form.db_type === 'trino' || form.db_type === 'databricks'
         ? t('admin.conn.catalog')
         : form.db_type === 'oracle'
           ? t('admin.conn.serviceName')
           : t('admin.conn.database'),
   );
+  const databricksToken = $derived(form.db_type === 'databricks' && !form.options.auth);
+  // Qdrant signs in with an API key alone and has no database to choose.
+  // Qdrant and Pinecone sign in with an API key alone.
+  const qdrant = $derived(form.db_type === 'qdrant' || form.db_type === 'pinecone');
+  // Search engines have indices, not databases to choose.
+  const noDatabase = $derived(qdrant || form.db_type === 'elasticsearch' || form.db_type === 'opensearch');
+  // Cloud services with a fixed address need no host.
+  const hostOptional = $derived(!!driver?.host_optional);
+  // These sign in with an account, or with an API key in the password alone.
+  const keyOrAccount = $derived(['milvus', 'elasticsearch', 'opensearch', 'chroma'].includes(form.db_type));
   // The proxy goes with the request only when it was changed; the saved one
   // stays as it is otherwise, its password masked in the form.
   const proxyChanged = $derived(form.proxy.trim() !== (c?.proxy ?? ''));
@@ -107,7 +118,7 @@
   }
 
   const canTest = $derived(
-    target === 'file' ? !!form.database : target === 'dsn' ? !!form.options.dsn : !!form.host || (useDescriptor && !!form.options.descriptor),
+    target === 'file' ? !!form.database : target === 'dsn' ? !!form.options.dsn : !!form.host || hostOptional || (useDescriptor && !!form.options.descriptor),
   );
 
   function choose() {
@@ -231,16 +242,32 @@
         {:else}
         <div class="col-span-4">
           <label class="label" for="c-host">{t('admin.conn.host')}</label>
-          <input id="c-host" class="input font-mono" bind:value={form.host} required placeholder="db.internal" />
+          <input id="c-host" class="input font-mono" bind:value={form.host} required={!hostOptional} placeholder={hostOptional ? 'api.pinecone.io' : 'db.internal'} />
         </div>
         <div class="col-span-2">
           <label class="label" for="c-port">{t('admin.conn.port')}</label>
           <input id="c-port" class="input font-mono" type="number" min="0" max="65535" bind:value={form.port} placeholder={String(driver?.default_port ?? '')} />
         </div>
+        {#if !noDatabase}
         <div class="col-span-2">
           <label class="label" for="c-db">{databaseLabel}</label>
-          <input id="c-db" class="input font-mono" bind:value={form.database} required={form.db_type === 'trino'} />
+          <input id="c-db" class="input font-mono" bind:value={form.database} required={form.db_type === 'trino'} placeholder={form.db_type === 'chroma' ? 'tenant/database' : ''} />
         </div>
+        {/if}
+        {#if form.db_type === 'databricks'}
+          <div class="col-span-4">
+            <label class="label" for="c-httppath">{t('admin.conn.httpPath')}</label>
+            <input id="c-httppath" class="input font-mono" bind:value={form.options.http_path} required placeholder="/sql/1.0/warehouses/1234567890abcdef" />
+            <p class="hint mt-1">{t('admin.conn.httpPathHint')}</p>
+          </div>
+          <div class="col-span-2">
+            <label class="label" for="c-dbxauth">{t('admin.conn.dbxAuth')}</label>
+            <select id="c-dbxauth" class="input" bind:value={form.options.auth}>
+              <option value="">{t('admin.conn.dbxAuthToken')}</option>
+              <option value="m2m">{t('admin.conn.dbxAuthM2m')}</option>
+            </select>
+          </div>
+        {/if}
         {#if form.db_type === 'oracle'}
           <div class="col-span-2">
             <label class="label" for="c-sid">SID <span class="font-normal text-faint">{t('admin.conn.sidHint')}</span></label>
@@ -308,12 +335,15 @@
       </div>
       {/if}
       {#if target !== 'file'}
+      <!-- A Databricks token signs in alone; a service principal has a client id. -->
+      {#if !databricksToken && !qdrant}
       <div class="col-span-2">
-        <label class="label" for="c-user">{form.user_credentials ? t('admin.conn.testUsername') : t('admin.conn.username')}</label>
+        <label class="label" for="c-user">{form.user_credentials ? t('admin.conn.testUsername') : form.db_type === 'databricks' ? t('admin.conn.clientId') : t('admin.conn.username')}</label>
         <input id="c-user" class="input font-mono" bind:value={form.username} autocomplete="off" />
       </div>
+      {/if}
       <div class="col-span-2">
-        <label class="label" for="c-pass">{form.user_credentials ? t('admin.conn.testPassword') : t('admin.conn.password')}</label>
+        <label class="label" for="c-pass">{form.user_credentials ? t('admin.conn.testPassword') : databricksToken ? t('admin.conn.accessToken') : qdrant ? t('admin.conn.apiKey') : form.db_type === 'databricks' ? t('admin.conn.clientSecret') : t('admin.conn.password')}</label>
         {#if changePassword || form.user_credentials}
           <PasswordInput id="c-pass" class="input font-mono" bind:value={form.password} autocomplete="new-password" />
         {:else}
@@ -322,6 +352,9 @@
           </button>
         {/if}
       </div>
+      {#if keyOrAccount}
+        <p class="hint col-span-6 -mt-2">{t('admin.conn.keyOrAccount')}</p>
+      {/if}
       {/if}
       <div class="col-span-3">
         <ConnectionSecurity bind:options={form.options} dbType={form.db_type} {target} />
