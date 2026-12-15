@@ -97,6 +97,7 @@ const fr: Messages = {
     close: 'Fermer',
     closeOthers: 'Fermer les autres',
     closeTab: "Fermer l'onglet",
+    unsavedConfirm: 'Fermer cette requête et abandonner les modifications non enregistrées ?',
     query: 'Requête {n}',
     rename: 'Renommer',
   },

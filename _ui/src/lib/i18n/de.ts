@@ -97,6 +97,7 @@ const de: Messages = {
     close: 'Schließen',
     closeOthers: 'Andere schließen',
     closeTab: 'Tab schließen',
+    unsavedConfirm: 'Diese Abfrage schließen und nicht gespeicherte Änderungen verwerfen?',
     query: 'Abfrage {n}',
     rename: 'Umbenennen',
   },

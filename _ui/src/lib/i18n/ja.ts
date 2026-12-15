@@ -97,6 +97,7 @@ const ja: Messages = {
     close: '閉じる',
     closeOthers: '他を閉じる',
     closeTab: 'タブを閉じる',
+    unsavedConfirm: 'このクエリを閉じて、保存されていない変更を破棄しますか？',
     query: 'クエリ {n}',
     rename: '名前を変更',
   },

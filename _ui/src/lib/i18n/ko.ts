@@ -97,6 +97,7 @@ const ko: Messages = {
     close: '닫기',
     closeOthers: '다른 탭 닫기',
     closeTab: '탭 닫기',
+    unsavedConfirm: '이 쿼리를 닫고 저장하지 않은 변경 사항을 버리시겠습니까?',
     query: '쿼리 {n}',
     rename: '이름 변경',
   },

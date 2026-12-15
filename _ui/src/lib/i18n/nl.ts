@@ -97,6 +97,7 @@ const nl: Messages = {
     close: 'Sluiten',
     closeOthers: 'Andere sluiten',
     closeTab: 'Tabblad sluiten',
+    unsavedConfirm: 'Deze query sluiten en niet-opgeslagen wijzigingen weggooien?',
     query: 'Query {n}',
     rename: 'Hernoemen',
   },

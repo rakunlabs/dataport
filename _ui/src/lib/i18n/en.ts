@@ -101,6 +101,7 @@ const en = {
     close: 'Close',
     closeOthers: 'Close others',
     closeTab: 'Close tab',
+    unsavedConfirm: 'Close this query and discard unsaved changes?',
     query: 'Query {n}',
     rename: 'Rename',
   },

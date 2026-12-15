@@ -97,6 +97,7 @@ const es: Messages = {
     close: 'Cerrar',
     closeOthers: 'Cerrar las demás',
     closeTab: 'Cerrar pestaña',
+    unsavedConfirm: '¿Cerrar esta consulta y descartar los cambios sin guardar?',
     query: 'Consulta {n}',
     rename: 'Renombrar',
   },

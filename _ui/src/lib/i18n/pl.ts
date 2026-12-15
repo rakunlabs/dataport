@@ -97,6 +97,7 @@ const pl: Messages = {
     close: 'Zamknij',
     closeOthers: 'Zamknij pozostałe',
     closeTab: 'Zamknij kartę',
+    unsavedConfirm: 'Zamknąć to zapytanie i odrzucić niezapisane zmiany?',
     query: 'Zapytanie {n}',
     rename: 'Zmień nazwę',
   },

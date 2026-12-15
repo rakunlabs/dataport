@@ -97,6 +97,7 @@ const zhCN: Messages = {
     close: '关闭',
     closeOthers: '关闭其他',
     closeTab: '关闭标签页',
+    unsavedConfirm: '关闭此查询并放弃未保存的更改？',
     query: '查询 {n}',
     rename: '重命名',
   },

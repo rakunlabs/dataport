@@ -97,6 +97,7 @@ const zhTW: Messages = {
     close: '關閉',
     closeOthers: '關閉其他分頁',
     closeTab: '關閉分頁',
+    unsavedConfirm: '要關閉此查詢並捨棄未儲存的變更嗎？',
     query: '查詢 {n}',
     rename: '重新命名',
   },

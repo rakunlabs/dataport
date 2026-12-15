@@ -103,6 +103,7 @@ const tr: Messages = {
     close: 'Kapat',
     closeOthers: 'Diğerlerini kapat',
     closeTab: 'Sekmeyi kapat',
+    unsavedConfirm: 'Bu sorgu kapatılıp kaydedilmemiş değişiklikler atılsın mı?',
     query: 'Sorgu {n}',
     rename: 'Yeniden adlandır',
   },

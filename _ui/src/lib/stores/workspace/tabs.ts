@@ -208,6 +208,8 @@ export function closeTab(id: string) {
   if (i < 0) return;
   const tab = ws.tabs[i];
   if (tab.kind === 'notebook' && tab.dirty && !confirm(t('notebook.closeConfirm'))) return;
+  // A new query that was emptied again has nothing to lose.
+  if (tab.kind === 'query' && tab.dirty && (tab.savedId || tab.sql.trim()) && !confirm(t('tabs.unsavedConfirm'))) return;
   if (tab.kind === 'notebook') tab.notebookAbort?.abort();
   if (tab.txOpen && !confirm(t('tx.closeConfirm', { n: tab.txStatements }))) return;
   const edits = pendingEdits(tab);
