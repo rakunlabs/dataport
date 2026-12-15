@@ -124,7 +124,7 @@ function fold(name: string, dbType: string): string {
 function tokenize(sql: string, dbType: string): Token[] | null {
   const out: Token[] = [];
   const mysql = dbType === 'mysql' || dbType === 'mariadb';
-  const backslash = mysql || dbType === 'clickhouse';
+  const backslash = mysql || dbType === 'clickhouse' || dbType === 'databricks';
   // Only SQL Server and SQLite quote names in brackets; elsewhere [ is an
   // array subscript.
   const brackets = dbType === 'mssql' || dbType === 'sqlite';

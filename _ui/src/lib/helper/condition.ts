@@ -113,6 +113,7 @@ function valueSnippets(type: string, dbType: string): string[] {
     if (dbType === 'postgres' || dbType === 'duckdb') return ['now()', 'CURRENT_DATE', "now() - interval '7 days'"];
     if (dbType === 'oracle') return ['SYSDATE', 'TRUNC(SYSDATE)', 'SYSDATE - 7'];
     if (dbType === 'sqlite') return ["datetime('now')", "date('now')", "datetime('now', '-7 days')"];
+    if (dbType === 'databricks') return ['current_timestamp()', 'current_date()', 'current_date() - INTERVAL 7 DAYS'];
     if (dbType === 'trino' || dbType === 'odbc') return ['CURRENT_TIMESTAMP', 'CURRENT_DATE', "CURRENT_DATE - INTERVAL '7' DAY"];
     return ['NOW()', 'CURDATE()', 'NOW() - INTERVAL 7 DAY'];
   }
@@ -141,7 +142,7 @@ export function complete(
 
   if (kind === 'order') {
     if (!prefix || prefix.endsWith(',')) return done(matchColumns(columns, token, quote), !!token);
-    return done(keywords(['ASC', 'DESC', 'NULLS FIRST', 'NULLS LAST'].filter((k) => ['postgres', 'oracle', 'duckdb', 'trino', 'sqlite'].includes(dbType) || !k.startsWith('NULLS')), token));
+    return done(keywords(['ASC', 'DESC', 'NULLS FIRST', 'NULLS LAST'].filter((k) => ['postgres', 'oracle', 'duckdb', 'trino', 'databricks', 'sqlite'].includes(dbType) || !k.startsWith('NULLS')), token));
   }
 
   if (insideInList(before)) return null;

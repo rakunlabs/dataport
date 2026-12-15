@@ -343,7 +343,7 @@ func maskLiterals(s string, dialect Dialect) string {
 		switch {
 		case (c == 'q' || c == 'Q') && dialect == DialectOracle && i+2 < n && s[i+1] == '\'' && (i == 0 || !isWordChar(rune(s[i-1]))):
 			end = skipOracleQuote(s, i)
-		case c == '\'' || c == '"' || (c == '`' && (dialect == DialectMySQL || dialect == DialectClickHouse || dialect == DialectSQLite)):
+		case c == '\'' || c == '"' || (c == '`' && (dialect == DialectMySQL || dialect == DialectClickHouse || dialect == DialectSQLite || dialect == DialectSpark)):
 			end = skipQuoted(s, i, c, backslashEscapes(s, i, c, dialect))
 		case c == '[' && (dialect == DialectMSSQL || dialect == DialectSQLite):
 			end = skipBracket(s, i)

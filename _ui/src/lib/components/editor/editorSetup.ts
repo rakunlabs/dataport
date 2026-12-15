@@ -435,7 +435,7 @@ export function catalogCompletion(catalog: SqlCatalog, dbType: () => string, quo
 }
 
 export function dialect(type: string): SQLDialect {
-  if (type === 'mysql' || type === 'clickhouse') return MySQL;
+  if (type === 'mysql' || type === 'clickhouse' || type === 'databricks') return MySQL;
   if (type === 'mariadb') return MariaSQL;
   if (type === 'mssql') return MSSQL;
   if (type === 'oracle') return PLSQL;

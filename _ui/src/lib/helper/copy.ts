@@ -20,7 +20,7 @@ export interface CopyContext {
 export const sqlFormats: CopyFormat[] = ['insert', 'update', 'where', 'in-list'];
 
 export function quoteIdent(dbType: string, name: string): string {
-  if (dbType === 'mysql' || dbType === 'mariadb' || dbType === 'clickhouse') return '`' + name.replaceAll('`', '``') + '`';
+  if (dbType === 'mysql' || dbType === 'mariadb' || dbType === 'clickhouse' || dbType === 'databricks') return '`' + name.replaceAll('`', '``') + '`';
   if (dbType === 'mssql') return '[' + name.replaceAll(']', ']]') + ']';
   return '"' + name.replaceAll('"', '""') + '"';
 }
@@ -51,6 +51,8 @@ export function sqlLiteral(v: unknown, type: string, dbType: string): string {
 
 // stringLiteral quotes text as a string of the database's SQL.
 export function stringLiteral(dbType: string, s: string): string {
+  // Spark reads 'a''b' as two strings joined; the quote is escaped instead.
+  if (dbType === 'databricks') return `'${s.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
   let escaped = s.replaceAll("'", "''");
   // MySQL and ClickHouse treat backslash as an escape inside strings.
   if (dbType === 'mysql' || dbType === 'mariadb' || dbType === 'clickhouse') escaped = escaped.replaceAll('\\', '\\\\');

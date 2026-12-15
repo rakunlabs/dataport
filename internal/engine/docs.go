@@ -163,7 +163,7 @@ func (m *Manager) SchemaDoc(ctx context.Context, c *store.Connection, password, 
 
 		s, _ := d.(Structurer)
 		cm, _ := d.(Commenter)
-		out.Keys = s != nil && d.Type() != "clickhouse" && d.Type() != "trino"
+		out.Keys = s != nil && d.Type() != "clickhouse" && d.Type() != "trino" && d.Type() != "databricks"
 
 		for _, o := range objects {
 			t, err := docTable(ctx, d, s, cm, conn, schema, o)

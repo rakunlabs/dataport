@@ -31,7 +31,7 @@ function qualified(db: string, schema: string, name: string) {
  * "" where the fix needs a decision a statement cannot make.
  */
 export function fixSQL(db: string, schema: string, a: Anomaly): string {
-  if (db === 'clickhouse' || db === 'trino' || db === 'odbc') return '';
+  if (db === 'clickhouse' || db === 'trino' || db === 'databricks' || db === 'odbc') return '';
   const cols = (a.columns ?? []).map((c) => quoteIdent(db, c)).join(', ');
   const short = (s: string) => s.replace(/[^A-Za-z0-9_]+/g, '_').slice(0, 50);
   switch (a.kind) {

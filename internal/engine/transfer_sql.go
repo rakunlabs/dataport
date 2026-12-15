@@ -22,7 +22,7 @@ func Literal(d Driver, typ string, v any) string {
 		return "NULL"
 	case bool:
 		switch d.Type() {
-		case "postgres", "duckdb", "trino", "clickhouse":
+		case "postgres", "duckdb", "trino", "clickhouse", "databricks":
 			return strconv.FormatBool(x)
 		}
 
@@ -82,6 +82,9 @@ func stringLiteral(d Driver, s string) string {
 	switch d.Dialect() {
 	case DialectMySQL, DialectClickHouse:
 		s = strings.ReplaceAll(s, `\`, `\\`)
+	case DialectSpark:
+		// Spark joins 'a''b' as two strings; a quote is escaped instead.
+		return "'" + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), "''", `\'`) + "'"
 	case DialectMSSQL:
 		return "N'" + s + "'"
 	}

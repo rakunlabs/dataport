@@ -417,6 +417,27 @@ func targetType(db, family, args string) string {
 		}
 
 		return "varchar"
+	case "databricks":
+		switch family {
+		case "bigint", "smallint", "int", "date", "double", "binary":
+			return family
+		case "decimal":
+			if args == "" {
+				return "decimal(38,10)"
+			}
+
+			return withArgs("decimal")
+		case "real":
+			return "float"
+		case "bool":
+			return "boolean"
+		case "timestamptz":
+			return "timestamp"
+		case "timestamp":
+			return "timestamp_ntz"
+		}
+
+		return "string"
 	}
 
 	// ODBC and others: plain standard names.
@@ -494,7 +515,7 @@ func CreateTableSQL(from string, to Driver, schema, table string, cols []ColumnI
 		}
 
 		return b.String()
-	case len(pk) > 0 && to.Type() != "trino":
+	case len(pk) > 0 && to.Type() != "trino" && to.Type() != "databricks":
 		b.WriteString(",\n  PRIMARY KEY (" + strings.Join(pk, ", ") + ")")
 	}
 

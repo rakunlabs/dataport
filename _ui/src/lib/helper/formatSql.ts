@@ -22,6 +22,7 @@ const languages: Record<string, SqlLanguage> = {
   clickhouse: 'clickhouse',
   duckdb: 'duckdb',
   trino: 'trino',
+  databricks: 'spark',
   odbc: 'sql',
 };
 

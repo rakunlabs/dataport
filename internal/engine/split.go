@@ -18,6 +18,9 @@ const (
 	DialectStandard
 	DialectSQLite
 	DialectOracle
+	// DialectSpark is Databricks SQL: backtick names and backslash escapes
+	// in strings, as in ClickHouse.
+	DialectSpark
 )
 
 // Split cuts a script into single statements. It understands quoted strings,
@@ -82,7 +85,7 @@ func splitRanges(script string, dialect Dialect, routines bool) [][2]int {
 		switch {
 		case oracleQuote:
 			i = skipOracleQuote(script, i)
-		case c == '\'' || c == '"' || (c == '`' && (dialect == DialectMySQL || dialect == DialectClickHouse || dialect == DialectSQLite)):
+		case c == '\'' || c == '"' || (c == '`' && (dialect == DialectMySQL || dialect == DialectClickHouse || dialect == DialectSQLite || dialect == DialectSpark)):
 			i = skipQuoted(script, i, c, backslashEscapes(script, i, c, dialect))
 		case c == '[' && (dialect == DialectMSSQL || dialect == DialectSQLite):
 			i = skipBracket(script, i)
@@ -292,7 +295,7 @@ func wordEnd(s string, i int) int {
 // E'...' escape strings.
 func backslashEscapes(s string, i int, quote byte, dialect Dialect) bool {
 	switch dialect {
-	case DialectMySQL, DialectClickHouse:
+	case DialectMySQL, DialectClickHouse, DialectSpark:
 		return quote != '`'
 	case DialectMSSQL, DialectStandard, DialectSQLite, DialectOracle:
 		return false
@@ -567,7 +570,7 @@ func codeOnly(s string, dialect Dialect) string {
 		switch {
 		case (c == 'q' || c == 'Q') && dialect == DialectOracle && i+2 < n && s[i+1] == '\'' && (i == 0 || !isWordChar(rune(s[i-1]))):
 			end = skipOracleQuote(s, i)
-		case c == '\'' || c == '"' || (c == '`' && (dialect == DialectMySQL || dialect == DialectClickHouse || dialect == DialectSQLite)):
+		case c == '\'' || c == '"' || (c == '`' && (dialect == DialectMySQL || dialect == DialectClickHouse || dialect == DialectSQLite || dialect == DialectSpark)):
 			end = skipQuoted(s, i, c, backslashEscapes(s, i, c, dialect))
 		case c == '[' && (dialect == DialectMSSQL || dialect == DialectSQLite):
 			end = skipBracket(s, i)

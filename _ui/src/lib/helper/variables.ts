@@ -27,7 +27,7 @@ interface Span {
 // identifiers and comments.
 // Backslash escapes a quote only in MySQL, MariaDB and ClickHouse strings,
 // and in PostgreSQL E'…' strings; elsewhere 'C:\' is a whole string.
-const backslashDbs = new Set(['mysql', 'mariadb', 'clickhouse']);
+const backslashDbs = new Set(['mysql', 'mariadb', 'clickhouse', 'databricks']);
 
 function codeSpans(sql: string, dbType = ''): Span[] {
   const out: Span[] = [];

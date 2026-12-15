@@ -349,3 +349,43 @@ func TestPostgresLocks(t *testing.T) {
 		}
 	}
 }
+
+func TestDatabricks(t *testing.T) {
+	d := databricksDriver{}
+
+	got := Split("select 'a\\';b' as `x;y`; select \"c;d\"", d.Dialect())
+	if want := []string{"select 'a\\';b' as `x;y`", `select "c;d"`}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("split: %q", got)
+	}
+
+	if got := Literal(d, "string", `it's C:\`); got != `'it\'s C:\\'` {
+		t.Fatalf("literal: %s", got)
+	}
+
+	if got := d.QuoteIdent("a`b"); got != "`a``b`" {
+		t.Fatalf("quote: %s", got)
+	}
+
+	c := &store.Connection{DBType: "databricks", Host: "adb-1.azuredatabricks.net", Options: map[string]string{}}
+	if err := CheckConnection(c); err == nil {
+		t.Fatal("missing http path passed")
+	}
+
+	c.Options["http_path"] = "/sql/1.0/warehouses/abc"
+	if err := CheckConnection(c); err != nil {
+		t.Fatal(err)
+	}
+
+	c.Options["auth"] = "m2m"
+	if err := CheckConnection(c); err == nil {
+		t.Fatal("m2m without client id passed")
+	}
+
+	if _, err := Validate(d, "DELETE FROM t", true); err == nil {
+		t.Fatal("read-only run accepted a delete")
+	}
+
+	if got := MapType("postgres", "databricks", "character varying(20)"); got != "string" {
+		t.Fatalf("map type: %s", got)
+	}
+}

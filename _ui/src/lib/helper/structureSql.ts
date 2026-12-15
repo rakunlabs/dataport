@@ -137,11 +137,11 @@ function columnDef(db: string, c: ColumnDraft): string {
 // read only and points to the SQL editor.
 export function supported(db: string) {
   return {
-    columns: !['trino', 'odbc'].includes(db),
+    columns: !['trino', 'databricks', 'odbc'].includes(db),
     // SQLite can only add, rename and drop columns.
-    alterColumn: !['sqlite', 'trino', 'odbc'].includes(db),
-    indexes: !['trino', 'odbc', 'clickhouse'].includes(db),
-    fks: !['trino', 'odbc', 'clickhouse', 'sqlite', 'duckdb'].includes(db),
+    alterColumn: !['sqlite', 'trino', 'databricks', 'odbc'].includes(db),
+    indexes: !['trino', 'databricks', 'odbc', 'clickhouse'].includes(db),
+    fks: !['trino', 'databricks', 'odbc', 'clickhouse', 'sqlite', 'duckdb'].includes(db),
     comments: ['postgres', 'mysql', 'mariadb', 'mssql', 'oracle', 'clickhouse'].includes(db),
   };
 }

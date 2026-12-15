@@ -28,7 +28,7 @@ type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 // proxyDrivers are the types that can connect through a proxy.
 var proxyDrivers = map[string]bool{
 	"postgres": true, "mysql": true, "mariadb": true, "mssql": true,
-	"oracle": true, "clickhouse": true, "trino": true,
+	"oracle": true, "clickhouse": true, "trino": true, "databricks": true,
 }
 
 // SupportsProxy tells whether a database type can connect through a proxy.

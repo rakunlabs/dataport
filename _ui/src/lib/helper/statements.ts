@@ -12,7 +12,7 @@ export interface Statement {
 }
 
 function backslashes(dbType: string): boolean {
-  return dbType === 'mysql' || dbType === 'mariadb' || dbType === 'clickhouse';
+  return dbType === 'mysql' || dbType === 'mariadb' || dbType === 'clickhouse' || dbType === 'databricks';
 }
 
 // blankLines lets a blank line end a statement, as DBeaver's "Blank line is
@@ -465,9 +465,9 @@ function split(src: string, start: number, end: number, dbType: string, blankLin
 // first character, as in PostgreSQL.
 const dollarTag = /^\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$/;
 
-// backticks quote names in MySQL, MariaDB, ClickHouse and SQLite.
+// backticks quote names in MySQL, MariaDB, ClickHouse, Databricks and SQLite.
 function backticks(dbType: string): boolean {
-  return dbType === 'mysql' || dbType === 'mariadb' || dbType === 'clickhouse' || dbType === 'sqlite';
+  return dbType === 'mysql' || dbType === 'mariadb' || dbType === 'clickhouse' || dbType === 'databricks' || dbType === 'sqlite';
 }
 
 // pgEscape tells a PostgreSQL E'…' string, where a backslash escapes.
