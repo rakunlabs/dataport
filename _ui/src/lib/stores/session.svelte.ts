@@ -19,10 +19,15 @@ export async function login(username: string, password: string, remember = false
 
 // signedOut goes to the sign-in page with a fresh page: what the user had
 // in memory (the assistant's conversation, cached table structures, typed
-// values) must not reach whoever signs in next in this browser.
+// values) must not reach whoever signs in next in this browser. The address
+// changes without a hashchange and the session stays until the reload, so
+// the sign-in page is drawn once, by the fresh page.
+let leaving = false;
+
 function signedOut() {
-  session.user = null;
-  window.location.hash = '#/login';
+  if (leaving) return;
+  leaving = true;
+  history.replaceState(null, '', '#/login');
   window.location.reload();
 }
 
