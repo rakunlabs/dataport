@@ -81,6 +81,12 @@ func TestNotebookSchedules(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
 	}
+	// The next hour is midnight when the test runs at 23:xx, where the daily
+	// schedule is due too; it stays off here, so only the hourly one runs.
+	w = scheduleHTTP(t, env, env.alice, "PUT", ids[1], notebookScheduleRequest{NotebookID: n.ID, Name: "daily", CronSpec: "0 0 * * *"}, env.srv.saveNotebookSchedule)
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
 	at := time.Now().Truncate(time.Hour).Add(time.Hour + time.Second)
 	for range 2 {
 		if err := env.srv.dispatchNotebookSchedules(ctx, at); err != nil {
