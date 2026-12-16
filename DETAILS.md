@@ -934,8 +934,15 @@ the picker as unavailable.
   host name, a list of them (`a,b:27018`), or a `mongodb://` or
   `mongodb+srv://` string without the account; "mongodb+srv://" in the form
   does the same for a plain host. The account signs in against `admin`
-  unless the extra parameters name another `authSource`; they take any
-  connection string option, one `name=value` a line. Through a proxy, SRV and
+  unless the extra parameters name another `authSource`. The extra
+  parameters take one `name=value` a line from the options that tune the
+  connection (`replicaSet`, `readPreference`, `w`, timeouts, pool sizes,
+  `compressors`…); authentication mechanisms and TLS files are refused, as
+  they could sign in with the dataport server's own identity or read its
+  files. 64-bit integers and whole doubles keep their `$numberLong` and
+  `$numberDouble` forms, so an edited document keeps its number types. A
+  pipeline with `$out` replaces a collection and counts as a schema change:
+  it asks as one, and agents need DDL access for it. Through a proxy, SRV and
   host names are looked up by dataport. Clients are kept per connection and
   closed after 10 minutes unused.
 - **DynamoDB** opens in the document workspace: tables are collections and
@@ -963,11 +970,16 @@ the picker as unavailable.
   latest entries; values are cut at 1000 elements or 1 MB. Writable
   connections add keys, replace a whole string, hash, list, set or sorted set
   value (in one transaction, keeping its expiry), change the expiry and
-  delete keys. The command console runs any command as redis-cli takes it;
-  the server's own command table tells reads from writes, so writes follow
-  the read-only and production rules. Commands that change the session or
-  reach past one database (`SELECT`, `MULTI`, `CLIENT`, `FLUSHALL`…), block,
-  subscribe or administer the server (`CONFIG`, `ACL`, `DEBUG`…) are refused.
+  delete keys. The command console runs commands as redis-cli takes them
+  (`\xHH` escapes included), from a list of those that read or change the
+  keys of the open database; writes follow the read-only and production
+  rules. Everything else is refused: commands that change the session or
+  reach past one database or server (`SELECT`, `MULTI`, `CLIENT`, `MOVE`,
+  `COPY … DB`, `MIGRATE`, `FLUSHALL`…), block (`BLPOP`, `XREAD BLOCK`),
+  subscribe, administer the server (`CONFIG`, `ACL`, `MEMORY PURGE`…), and
+  scripts (`EVAL`, `EVAL_RO`, `FCALL`…), which could do any of these. Keys and
+  stream fields that are not UTF-8 show as `base64:…` and are found by that
+  name.
   Username is an ACL user, or empty for a password alone. A cluster is reached
   through a single endpoint, as cloud services give it; sentinel is not
   supported.

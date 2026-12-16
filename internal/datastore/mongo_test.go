@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/rakunlabs/dataport/internal/engine"
 	"github.com/rakunlabs/dataport/internal/store"
@@ -31,6 +34,11 @@ func TestMongoURI(t *testing.T) {
 		{host: "mongodb://user:secret@db/", err: "username and password"},
 		{host: "db", options: map[string]string{"params": "password=x"}, err: "username and password"},
 		{host: "db/admin", err: "host names"},
+		{host: "mongodb://a,b", options: map[string]string{"params": "replicaSet=rs0"}, want: "mongodb://a,b/?replicaSet=rs0"},
+		// Options that sign in with the server's own identity or read its files.
+		{host: "db", options: map[string]string{"params": "authMechanism=MONGODB-OIDC\nauthMechanismProperties=ENVIRONMENT:k8s"}, err: "not allowed"},
+		{host: "db", options: map[string]string{"params": "tlsCAFile=/etc/passwd"}, err: "not allowed"},
+		{host: "mongodb://db/?authMechanism=MONGODB-AWS", err: "not allowed"},
 	} {
 		c := &store.Connection{Host: tc.host, Port: tc.port, Options: tc.options}
 
@@ -97,6 +105,9 @@ func TestDocumentChecks(t *testing.T) {
 	bad("update many of all", CheckUpdate(&UpdateRequest{Filter: json.RawMessage(`{}`), Update: json.RawMessage(`{"$set":{"a":1}}`), Many: true}))
 	bad("update and replace", CheckUpdate(&UpdateRequest{Filter: json.RawMessage(`{}`), Update: json.RawMessage(`{}`), Replace: json.RawMessage(`{}`)}))
 	bad("replace many", CheckUpdate(&UpdateRequest{Filter: json.RawMessage(`{"a":1}`), Replace: json.RawMessage(`{}`), Many: true}))
+	bad("update without operators", CheckUpdate(&UpdateRequest{Filter: json.RawMessage(`{"a":1}`), Update: json.RawMessage(`{"status":"done"}`)}))
+	bad("empty update", CheckUpdate(&UpdateRequest{Filter: json.RawMessage(`{"a":1}`), Update: json.RawMessage(`{}`)}))
+	bad("replacement with operators", CheckUpdate(&UpdateRequest{Filter: json.RawMessage(`{"a":1}`), Replace: json.RawMessage(`{"$set":{"a":2}}`)}))
 	bad("update a string", CheckUpdate(&UpdateRequest{Filter: json.RawMessage(`{"a":1}`), Update: json.RawMessage(`"x"`)}))
 	ok("update one of any", CheckUpdate(&UpdateRequest{Filter: json.RawMessage(`{}`), Update: json.RawMessage(`{"$set":{"a":1}}`)}))
 	ok("update pipeline", CheckUpdate(&UpdateRequest{Filter: json.RawMessage(`{"a":1}`), Update: json.RawMessage(`[{"$set":{"b":1}}]`), Many: true}))
@@ -128,9 +139,30 @@ func TestExtendedJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := `{"_id":{"$oid":"65a1b2c3d4e5f60718293a4b"},"at":{"$date":"2026-01-02T03:04:05Z"},"n":7}`
+	want := `{"_id":{"$oid":"65a1b2c3d4e5f60718293a4b"},"at":{"$date":"2026-01-02T03:04:05Z"},"n":{"$numberLong":"7"}}`
 	if string(out) != want {
 		t.Errorf("got %s\nwant %s", out, want)
+	}
+
+	// Numbers keep their type through a read and a write back, even as
+	// JavaScript would parse and print them.
+	typed := bson.D{{Key: "i32", Value: int32(5)}, {Key: "i64", Value: int64(5)}, {Key: "big", Value: int64(9007199254740993)},
+		{Key: "whole", Value: 10.0}, {Key: "half", Value: 1.5}, {Key: "nested", Value: bson.A{int64(1), bson.D{{Key: "x", Value: 2.0}}}}}
+
+	out, err = extJSON(typed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	back, err := bsonDoc("document", out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i, e := range back {
+		if a, b := fmt.Sprintf("%T %v", e.Value, e.Value), fmt.Sprintf("%T %v", typed[i].Value, typed[i].Value); a != b {
+			t.Errorf("%s: %s, want %s (written %s)", e.Key, a, b, out)
+		}
 	}
 
 	if _, err := bsonDoc("filter", json.RawMessage(`{"_id":{"$oid":"nope"}}`)); !errors.Is(err, ErrBadRequest) {

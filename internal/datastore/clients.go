@@ -43,22 +43,54 @@ func clientKey(parts ...string) string {
 }
 
 // get returns the client kept for key, or opens one, and a release to call
-// when the request is done with it.
+// when the request is done with it. Opening runs outside the lock, as it
+// may wait on DNS (mongodb+srv); two requests opening the same key at once
+// keep the first client and close the other.
 func (c *clients[T]) get(key string, open func() (T, error)) (T, func(), error) {
 	c.once.Do(func() { go c.closeIdle() })
 
+	if client, done, ok := c.hold(key); ok {
+		return client, done, nil
+	}
+
+	client, err := open()
+	if err != nil {
+		return client, func() {}, err
+	}
+
+	c.mu.Lock()
+
+	if _, ok := c.m[key]; ok {
+		c.mu.Unlock()
+		c.close(client)
+
+		if kept, done, ok := c.hold(key); ok {
+			return kept, done, nil
+		}
+
+		// Closed as idle in between: open again.
+		return c.get(key, open)
+	}
+
+	e := &cached[T]{client: client, used: time.Now(), held: 1}
+	c.m[key] = e
+	c.mu.Unlock()
+
+	var once sync.Once
+
+	return client, func() { once.Do(func() { c.release(e) }) }, nil
+}
+
+// hold marks the client kept for key as in use.
+func (c *clients[T]) hold(key string) (T, func(), bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	e, ok := c.m[key]
 	if !ok {
-		client, err := open()
-		if err != nil {
-			return client, func() {}, err
-		}
+		var zero T
 
-		e = &cached[T]{client: client}
-		c.m[key] = e
+		return zero, nil, false
 	}
 
 	e.used = time.Now()
@@ -66,7 +98,7 @@ func (c *clients[T]) get(key string, open func() (T, error)) (T, func(), error) 
 
 	var once sync.Once
 
-	return e.client, func() { once.Do(func() { c.release(e) }) }, nil
+	return e.client, func() { once.Do(func() { c.release(e) }) }, true
 }
 
 func (c *clients[T]) release(e *cached[T]) {

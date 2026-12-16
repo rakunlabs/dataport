@@ -178,8 +178,8 @@ func NewInserter(ctx context.Context, d Driver, run Runner, schema, table string
 	}
 
 	per := max(1, min(500, maxParams/max(1, len(columns))))
-	// Oracle has no multi-row VALUES.
-	if d.Type() == "oracle" {
+	// Oracle and CQL have no multi-row VALUES.
+	if _, cql := d.(cassandraDriver); cql || d.Type() == "oracle" {
 		per = 1
 	}
 

@@ -160,6 +160,29 @@ func (s *Server) mcpDocument(ctx context.Context, req *mcp.CallToolRequest, name
 	return g, d, caller, nil
 }
 
+// rawArgs are a tool call's arguments as the client sent them. The SDK
+// reads them into Go values, where every number becomes a float64: an
+// int64 id beyond 2^53 or a whole double such as 10.0 would change on the
+// way to the database. Documents and filters are read from here instead.
+func rawArgs(req *mcp.CallToolRequest) map[string]json.RawMessage {
+	var m map[string]json.RawMessage
+	if req != nil && req.Params != nil {
+		_ = json.Unmarshal(req.Params.Arguments, &m)
+	}
+
+	return m
+}
+
+// rawArg is one argument as sent, or nil when it is missing or null.
+func rawArg(args map[string]json.RawMessage, name string) json.RawMessage {
+	v := args[name]
+	if len(v) == 0 || string(v) == "null" {
+		return nil
+	}
+
+	return v
+}
+
 func optionalJSON(v any) (json.RawMessage, error) {
 	if v == nil {
 		return nil, nil
@@ -233,17 +256,9 @@ func (s *Server) registerDocumentTools(server *mcp.Server, readOnly bool) {
 
 		defer d.Close()
 
-		var fr datastore.FindRequest
-
-		fr.Limit, fr.Cursor = in.Limit, in.Cursor
-		for _, p := range []struct {
-			dst *json.RawMessage
-			v   any
-		}{{&fr.Filter, in.Filter}, {&fr.Projection, in.Projection}, {&fr.Sort, in.Sort}} {
-			if *p.dst, err = optionalJSON(p.v); err != nil {
-				return nil, docFindOut{}, err
-			}
-		}
+		args := rawArgs(req)
+		fr := datastore.FindRequest{Limit: in.Limit, Cursor: in.Cursor,
+			Filter: rawArg(args, "filter"), Projection: rawArg(args, "projection"), Sort: rawArg(args, "sort")}
 
 		res, err := s.findDocuments(ctx, caller.user, g, d, in.ref(), fr, "mcp")
 		if err != nil {
@@ -265,10 +280,7 @@ func (s *Server) registerDocumentTools(server *mcp.Server, readOnly bool) {
 
 		defer d.Close()
 
-		filter, err := optionalJSON(in.Filter)
-		if err != nil {
-			return nil, docCountOut{}, err
-		}
+		filter := rawArg(rawArgs(req), "filter")
 
 		n, err := s.countDocuments(ctx, caller.user, g, d, in.ref(), filter, "mcp")
 		if err != nil {
@@ -298,10 +310,7 @@ func (s *Server) registerDocumentTools(server *mcp.Server, readOnly bool) {
 
 		defer d.Close()
 
-		pipeline, err := json.Marshal(in.Pipeline)
-		if err != nil {
-			return nil, docAggregateOut{}, err
-		}
+		pipeline := rawArg(rawArgs(req), "pipeline")
 
 		writes, err := datastore.CheckPipeline(pipeline)
 		if err != nil {
@@ -313,7 +322,8 @@ func (s *Server) registerDocumentTools(server *mcp.Server, readOnly bool) {
 				return nil, docAggregateOut{}, errors.New("pipelines with $out or $merge write, and this token is read-only")
 			}
 
-			if err := s.mcpExternalWrite(ctx, req, caller, g, "documents", describeCall("aggregate", in.ref().String(), map[string]any{"pipeline": in.Pipeline})); err != nil {
+			if err := s.mcpExternalWrite(ctx, req, caller, g, "documents", describeCall("aggregate", in.ref().String(), map[string]any{"pipeline": in.Pipeline}),
+				datastore.ReplacesCollection(pipeline)); err != nil {
 				return nil, docAggregateOut{}, err
 			}
 		}
@@ -355,7 +365,7 @@ func (s *Server) registerDocumentTools(server *mcp.Server, readOnly bool) {
 				return nil, docFindOut{}, errors.New("this statement writes, and this token is read-only")
 			}
 
-			if err := s.mcpExternalWrite(ctx, req, caller, g, "items", in.Statement); err != nil {
+			if err := s.mcpExternalWrite(ctx, req, caller, g, "items", in.Statement, false); err != nil {
 				return nil, docFindOut{}, err
 			}
 		}
@@ -385,18 +395,16 @@ func (s *Server) registerDocumentTools(server *mcp.Server, readOnly bool) {
 
 		defer d.Close()
 
-		docs := make([]json.RawMessage, len(in.Documents))
-		for i, doc := range in.Documents {
-			if docs[i], err = json.Marshal(doc); err != nil {
-				return nil, docWriteOut{}, err
-			}
+		var docs []json.RawMessage
+		if err := json.Unmarshal(rawArg(rawArgs(req), "documents"), &docs); err != nil {
+			return nil, docWriteOut{}, fmt.Errorf("%w: documents must be an array of objects", datastore.ErrBadRequest)
 		}
 
 		if err := datastore.CheckDocuments(docs); err != nil {
 			return nil, docWriteOut{}, err
 		}
 
-		if err := s.mcpExternalWrite(ctx, req, caller, g, "documents", describeCall("insert", in.ref().String(), map[string]any{"documents": len(docs)})); err != nil {
+		if err := s.mcpExternalWrite(ctx, req, caller, g, "documents", describeCall("insert", in.ref().String(), map[string]any{"documents": len(docs)}), false); err != nil {
 			return nil, docWriteOut{}, err
 		}
 
@@ -422,28 +430,15 @@ func (s *Server) registerDocumentTools(server *mcp.Server, readOnly bool) {
 
 		defer d.Close()
 
-		ur := datastore.UpdateRequest{Many: in.Many}
-		for _, p := range []struct {
-			dst *json.RawMessage
-			v   any
-		}{{&ur.Filter, in.Filter}, {&ur.Update, in.Update}} {
-			if *p.dst, err = optionalJSON(p.v); err != nil {
-				return nil, docWriteOut{}, err
-			}
-		}
-
-		if in.Replace != nil {
-			if ur.Replace, err = json.Marshal(in.Replace); err != nil {
-				return nil, docWriteOut{}, err
-			}
-		}
+		args := rawArgs(req)
+		ur := datastore.UpdateRequest{Many: in.Many, Filter: rawArg(args, "filter"), Update: rawArg(args, "update"), Replace: rawArg(args, "replacement")}
 
 		if err := datastore.CheckUpdate(&ur); err != nil {
 			return nil, docWriteOut{}, err
 		}
 
 		what := describeCall("update", in.ref().String(), map[string]any{"filter": in.Filter, "update": in.Update, "replacement": in.Replace, "many": in.Many})
-		if err := s.mcpExternalWrite(ctx, req, caller, g, "documents", what); err != nil {
+		if err := s.mcpExternalWrite(ctx, req, caller, g, "documents", what, false); err != nil {
 			return nil, docWriteOut{}, err
 		}
 
@@ -468,16 +463,13 @@ func (s *Server) registerDocumentTools(server *mcp.Server, readOnly bool) {
 
 		defer d.Close()
 
-		filter, err := optionalJSON(in.Filter)
-		if err != nil {
-			return nil, docWriteOut{}, err
-		}
+		filter := rawArg(rawArgs(req), "filter")
 
 		if err := datastore.CheckDocDelete(filter, in.Many); err != nil {
 			return nil, docWriteOut{}, err
 		}
 
-		if err := s.mcpExternalWrite(ctx, req, caller, g, "documents", describeCall("delete", in.ref().String(), map[string]any{"filter": in.Filter, "many": in.Many})); err != nil {
+		if err := s.mcpExternalWrite(ctx, req, caller, g, "documents", describeCall("delete", in.ref().String(), map[string]any{"filter": in.Filter, "many": in.Many}), false); err != nil {
 			return nil, docWriteOut{}, err
 		}
 

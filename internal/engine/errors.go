@@ -94,5 +94,7 @@ func isAuthError(err error) bool {
 
 	return strings.Contains(msg, "login failed for user") || strings.Contains(msg, "authentication failed") ||
 		strings.Contains(msg, "401 unauthorized") || strings.Contains(msg, "invalid authorization specification") ||
-		strings.Contains(msg, "{28000}")
+		strings.Contains(msg, "{28000}") ||
+		// Cassandra and ScyllaDB, through gocql.
+		strings.Contains(msg, "and/or password are incorrect") || strings.Contains(msg, "authentication failed")
 }

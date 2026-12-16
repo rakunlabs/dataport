@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
@@ -158,6 +159,18 @@ func TestDocument(t *testing.T) {
 	if msg, res := call("dataport_document_insert", map[string]any{"connection": "docs", "collection": "people",
 		"documents": []any{map[string]any{"name": "x"}}}); msg != "" || len(res["inserted_ids"].([]any)) != 1 {
 		t.Fatalf("insert: %s %v", msg, res)
+	}
+
+	// Numbers an agent sends keep every digit and their type: the SDK's
+	// own reading would make them float64.
+	if msg, _ := call("dataport_document_insert", map[string]any{"connection": "docs", "collection": "people",
+		"documents": []any{json.RawMessage(`{"_id": 9007199254740993, "whole": 10.0}`)}}); msg != "" {
+		t.Fatalf("insert a big id: %s", msg)
+	}
+
+	if msg, res := call("dataport_document_find", map[string]any{"connection": "docs", "collection": "people",
+		"filter": json.RawMessage(`{"_id": 9007199254740993}`)}); msg != "" || len(res["documents"].([]any)) != 1 {
+		t.Fatalf("find by a big id: %s %v", msg, res)
 	}
 
 	// This client cannot ask the user, so production changes are refused.

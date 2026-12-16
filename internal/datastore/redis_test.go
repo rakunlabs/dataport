@@ -19,7 +19,8 @@ func TestParseCommand(t *testing.T) {
 		want []string
 	}{
 		{"GET a", []string{"GET", "a"}},
-		{`  SET  "a key"  'it''s' `, []string{"SET", "a key", "its"}},
+		{`  SET  "a key"  'it\'s' `, []string{"SET", "a key", "it's"}},
+		{`SET k "\xff\x00a\xzz"`, []string{"SET", "k", "\xff\x00axzz"}},
 		{`SET k "line\nbreak \"q\""`, []string{"SET", "k", "line\nbreak \"q\""}},
 		{`HSET h f ""`, []string{"HSET", "h", "f", ""}},
 	} {
@@ -29,7 +30,7 @@ func TestParseCommand(t *testing.T) {
 		}
 	}
 
-	for _, bad := range []string{"", "   ", `GET "a`, `GET 'a`} {
+	for _, bad := range []string{"", "   ", `GET "a`, `GET 'a`, `GET "a"b`, `GET 'a'b`} {
 		if _, err := ParseCommand(bad); !errors.Is(err, ErrBadRequest) {
 			t.Errorf("%q: want a bad request, got %v", bad, err)
 		}
@@ -175,17 +176,21 @@ func TestRedisLive(t *testing.T) {
 	}
 
 	for cmd, want := range map[string]CommandClass{
-		"GET k": CommandRead, "hgetall h": CommandRead, "SET k v": CommandWrite, "DEL k": CommandWrite, "EVAL x 0": CommandWrite,
+		"GET k": CommandRead, "hgetall h": CommandRead, "SET k v": CommandWrite, "DEL k": CommandWrite, "PING": CommandRead,
 		"OBJECT ENCODING h": CommandRead, "XINFO STREAM st": CommandRead, "XGROUP CREATE st g $": CommandWrite,
-		"MEMORY USAGE h": CommandRead, "FUNCTION LIST": CommandRead, "FUNCTION DELETE lib": CommandWrite,
+		"MEMORY USAGE h": CommandRead, "SORT l": CommandWrite, "SORT_RO l": CommandRead, "COPY a b": CommandWrite, "COPY db backup": CommandWrite, "PFCOUNT h": CommandWrite,
 	} {
 		if got, err := k.Classify(ctx, strings.Fields(cmd)); err != nil || got != want {
 			t.Errorf("classify %s: %v %v", cmd, got, err)
 		}
 	}
 
-	for _, cmd := range []string{"SELECT 1", "CONFIG GET *", "BLPOP l 0", "SUBSCRIBE c", "FLUSHALL", "MULTI", "nosuchcommand",
-		"OBJECT", "OBJECT NOPE k", "MEMORY PURGE", "SCRIPT FLUSH", "SCRIPT KILL", "FUNCTION KILL"} {
+	// Refused whatever the grant: session state, blocking, subscribing,
+	// other databases or servers, administration and scripts.
+	for _, cmd := range []string{"SELECT 1", "CONFIG GET *", "BLPOP l 0", "XREAD BLOCK 0 STREAMS st $", "SUBSCRIBE c", "FLUSHALL",
+		"MULTI", "nosuchcommand", "OBJECT", "OBJECT NOPE k", "MEMORY PURGE", "MEMORY STATS", "SCRIPT FLUSH", "SCRIPT KILL",
+		"FUNCTION LIST", "FUNCTION DELETE lib", "EVAL x 0", "EVAL_RO x 0", "EVALSHA_RO abc 0", "FCALL_RO f 0", "MOVE k 1",
+		"COPY a b DB 1", "copy a b replace db 2", "MIGRATE h 1 k 0 1", "CLIENT LIST", "WAIT 1 0", "SWAPDB 0 1", "client|list", "PUBLISH c m", "ROLE", "INFO", "RESTORE k 0 x"} {
 		if _, err := k.Classify(ctx, strings.Fields(cmd)); !errors.Is(err, ErrBadRequest) {
 			t.Errorf("%s should be refused: %v", cmd, err)
 		}
@@ -215,11 +220,89 @@ func TestRedisLive(t *testing.T) {
 		t.Fatalf("a list with a binary member: %+v %v", v, err)
 	}
 
+	// A key and stream field that are not UTF-8 travel in base64 and can
+	// be read, expired and deleted by that name.
+	if _, err := k.Do(ctx, db, []string{"SET", "bin\xffkey", "v"}); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := k.Scan(ctx, db, ScanKeys{Pattern: "bin?key", Limit: 10})
+	if err != nil || len(page.Keys) != 1 || page.Keys[0].Key != "base64:Ymlu/2tleQ==" {
+		t.Fatalf("binary key name: %+v %v", page, err)
+	}
+
+	if v, err := k.Get(ctx, db, page.Keys[0].Key); err != nil || v.Value != "v" || v.Key != page.Keys[0].Key {
+		t.Fatalf("get by an encoded name: %+v %v", v, err)
+	}
+
+	if n, err := k.Delete(ctx, db, []string{page.Keys[0].Key}); err != nil || n != 1 {
+		t.Fatalf("delete by an encoded name: %d %v", n, err)
+	}
+
+	if _, err := k.Do(ctx, db, []string{"XADD", "binst", "*", "f\xff", "v"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if v, err := k.Get(ctx, db, "binst"); err != nil || !v.Binary {
+		t.Fatalf("a stream with a binary field name: %+v %v", v, err)
+	} else if b, _ := json.Marshal(v.Value); !strings.Contains(string(b), `"base64:Zv8="`) {
+		t.Fatalf("field name: %s", b)
+	}
+
+	// Scores JSON has no number for, and a time to live too long to send.
+	if err := k.Set(ctx, db, KVWrite{Key: "inf", Type: "zset", Value: json.RawMessage(`[{"member":"a","score":"-inf"},{"member":"b","score":"inf"}]`)}); err != nil {
+		t.Fatal(err)
+	}
+
+	if v, err := k.Get(ctx, db, "inf"); err != nil {
+		t.Fatal(err)
+	} else if b, err := json.Marshal(v); err != nil || !strings.Contains(string(b), `"score":"-inf"`) {
+		t.Fatalf("infinite scores: %s %v", b, err)
+	}
+
+	huge := int64(9_300_000_000)
+	if err := CheckWrite(&KVWrite{Key: "inf", Type: "string", Value: json.RawMessage(`"x"`), TTL: &huge}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("a huge ttl: %v", err)
+	}
+
+	// A key really named "base64:…" is not taken for an encoded one.
+	if _, err := k.Do(ctx, db, []string{"SET", "\xff", "binary"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := k.Do(ctx, db, []string{"SET", "base64:/w==", "literal"}); err != nil {
+		t.Fatal(err)
+	}
+
+	both, _ := k.Scan(ctx, db, ScanKeys{Pattern: "*", Type: "string", Limit: 100})
+	names := map[string]bool{}
+
+	for _, ki := range both.Keys {
+		if names[ki.Key] {
+			t.Fatalf("two keys listed as %q", ki.Key)
+		}
+
+		names[ki.Key] = true
+	}
+
+	if v, _ := k.Get(ctx, db, keyText("base64:/w==")); v == nil || v.Value != "literal" {
+		t.Fatalf("the literal key: %+v", v)
+	}
+
+	if n, _ := k.Delete(ctx, db, []string{keyText("\xff"), keyText("base64:/w==")}); n != 2 {
+		t.Fatalf("deleted %d", n)
+	}
+
+	// A refusal inside the write stays the user's to fix.
+	if err := k.Set(ctx, db, KVWrite{Key: "h", Type: "string", Value: json.RawMessage(`"x"`), New: true}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("new over an existing key: %v", err)
+	}
+
 	if _, err := k.Do(ctx, db, []string{"INCR", "h"}); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("an error reply should be the user's to fix: %v", err)
 	}
 
-	if n, err := k.Delete(ctx, db, []string{"s", "h", "bin", "binl", "nope"}); err != nil || n != 4 {
+	if n, err := k.Delete(ctx, db, []string{"s", "h", "bin", "binl", "binst", "inf", "nope"}); err != nil || n != 6 {
 		t.Fatalf("delete: %d %v", n, err)
 	}
 

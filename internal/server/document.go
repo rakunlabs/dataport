@@ -162,7 +162,12 @@ func (s *Server) documentAggregate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	g, d := s.documentGrant(w, r)
-	if g == nil || (writes && !writable(w, g, req.Confirm, engine.RiskWrite)) {
+	risk := engine.RiskWrite
+	if datastore.ReplacesCollection(req.Pipeline) {
+		risk = engine.RiskDDL
+	}
+
+	if g == nil || (writes && !writable(w, g, req.Confirm, risk)) {
 		return
 	}
 
@@ -455,7 +460,7 @@ func (s *Server) updateDocuments(ctx context.Context, user *store.User, g *store
 	res, err := d.Update(ctx, ref, req)
 
 	op, args := "update", map[string]any{"filter": req.Filter, "update": req.Update, "many": req.Many}
-	if req.Replace != nil {
+	if len(req.Replace) > 0 && string(req.Replace) != "null" {
 		op, args = "replace", map[string]any{"filter": req.Filter}
 	}
 

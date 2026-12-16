@@ -1,6 +1,7 @@
 package datastore
 
 import (
+	"sync"
 	"testing"
 	"time"
 )
@@ -54,5 +55,53 @@ func TestClientsHeld(t *testing.T) {
 
 	if len(closed) != 1 {
 		t.Fatalf("an idle client should close: %v", closed)
+	}
+}
+
+// Requests opening one key at once share a client; the extra ones close.
+func TestClientsConcurrentOpen(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		closed int
+		opened int
+	)
+
+	c := newClients(func(int) { mu.Lock(); closed++; mu.Unlock() })
+	c.once.Do(func() {})
+
+	var wg sync.WaitGroup
+
+	got := make([]int, 20)
+
+	for i := range got {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			v, done, _ := c.get("k", func() (int, error) {
+				mu.Lock()
+				defer mu.Unlock()
+
+				opened++
+
+				return opened, nil
+			})
+			got[i] = v
+
+			done()
+		}()
+	}
+
+	wg.Wait()
+
+	for _, v := range got {
+		if v != got[0] {
+			t.Fatalf("requests got different clients: %v", got)
+		}
+	}
+
+	if opened-closed != 1 || c.m["k"].held != 0 {
+		t.Fatalf("opened %d, closed %d, held %d", opened, closed, c.m["k"].held)
 	}
 }

@@ -337,6 +337,10 @@ func (s *Server) expireKey(ctx context.Context, user *store.User, g *store.Grant
 		return false, err
 	}
 
+	if err := datastore.CheckTTL(ttl); err != nil {
+		return false, err
+	}
+
 	ctx, cancel := s.externalContext(ctx, g.Connection)
 	defer cancel()
 

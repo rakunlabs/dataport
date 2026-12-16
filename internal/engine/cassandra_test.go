@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"strconv"
@@ -178,8 +179,23 @@ APPLY BATCH`, false)
 		t.Fatalf("truncation: %+v %v", many.Results[0], err)
 	}
 
+	// An import writes a row a statement: CQL has no multi-row VALUES.
+	imp, err := m.Import(ctx, c, "", ImportRequest{Schema: "dp_test", Table: "events", Columns: []string{"tenant", "at", "id"},
+		Rows:    [][]any{{"imp", "2026-02-01T00:00:00Z", "6b21a370-0000-4000-8000-000000000010"}, {"imp", "2026-02-02T00:00:00Z", "6b21a370-0000-4000-8000-000000000011"}},
+		Timeout: 30 * time.Second})
+	if err != nil || imp.Inserted != 2 {
+		t.Fatalf("import: %+v %v", imp, err)
+	}
+
 	bad, err := m.Execute(ctx, c, "", ExecRequest{SQL: "SELECT * FROM dp_test.nope", ReadOnly: true, MaxRows: 1, Timeout: 10 * time.Second})
 	if err != nil || bad.Results[0].Error == "" {
 		t.Fatalf("a missing table should fail its statement: %+v %v", bad, err)
+	}
+}
+
+func TestCassandraAuthError(t *testing.T) {
+	err := errors.New("gocql: unable to create session: unable to discover protocol version: Provided username cassandra and/or password are incorrect")
+	if !isAuthError(err) {
+		t.Fatal("a refused cassandra account should be an auth error")
 	}
 }

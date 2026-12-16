@@ -139,7 +139,7 @@ func (s *Server) mcpVector(ctx context.Context, req *mcp.CallToolRequest, name s
 // mcpExternalWrite checks that the agent may change the things (points,
 // documents) of a database served outside the engine on g, asking the user
 // on production connections.
-func (s *Server) mcpExternalWrite(ctx context.Context, req *mcp.CallToolRequest, caller *mcpCaller, g *store.Grant, things, what string) error {
+func (s *Server) mcpExternalWrite(ctx context.Context, req *mcp.CallToolRequest, caller *mcpCaller, g *store.Grant, things, what string, ddl bool) error {
 	mode, err := s.mcpMode(ctx, caller, g)
 	if err != nil {
 		return err
@@ -147,6 +147,10 @@ func (s *Server) mcpExternalWrite(ctx context.Context, req *mcp.CallToolRequest,
 
 	if !mode.AtLeast(store.MCPWrite) {
 		return mcpAllows(mode, g, "")
+	}
+
+	if ddl && !mode.AtLeast(store.MCPDDL) {
+		return fmt.Errorf("agents may change data but not the schema on connection %q; this replaces a whole collection", g.Connection.Name)
 	}
 
 	if g.Connection.Production {
@@ -295,7 +299,7 @@ func (s *Server) registerVectorTools(server *mcp.Server, readOnly bool) {
 			return nil, vectorWriteOut{}, err
 		}
 
-		if err := s.mcpExternalWrite(ctx, req, caller, g, "points", describeCall("upsert", in.Collection, map[string]any{"ids": ids})); err != nil {
+		if err := s.mcpExternalWrite(ctx, req, caller, g, "points", describeCall("upsert", in.Collection, map[string]any{"ids": ids}), false); err != nil {
 			return nil, vectorWriteOut{}, err
 		}
 
@@ -327,7 +331,7 @@ func (s *Server) registerVectorTools(server *mcp.Server, readOnly bool) {
 			return nil, vectorWriteOut{}, err
 		}
 
-		if err := s.mcpExternalWrite(ctx, req, caller, g, "points", describeCall("delete", in.Collection, map[string]any{"ids": in.IDs, "filter": in.Filter})); err != nil {
+		if err := s.mcpExternalWrite(ctx, req, caller, g, "points", describeCall("delete", in.Collection, map[string]any{"ids": in.IDs, "filter": in.Filter}), false); err != nil {
 			return nil, vectorWriteOut{}, err
 		}
 

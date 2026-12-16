@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -121,7 +122,9 @@ func (s *Server) mcpKeyValue(ctx context.Context, req *mcp.CallToolRequest, in k
 	}
 
 	if in.DB != nil {
-		db = *in.DB
+		if db, err = kvDB(g.Connection, strconv.Itoa(*in.DB)); err != nil {
+			return nil, nil, 0, nil, err
+		}
 	}
 
 	return g, k, db, caller, nil
@@ -203,8 +206,9 @@ func (s *Server) registerKeyValueTools(server *mcp.Server, readOnly bool) {
 		Name:        mcpToolPrefix + "kv_command",
 		Annotations: commandAnnotations,
 		Description: "Run one command, as redis-cli takes it. Commands that read always run; those that write need a token that may write and write " +
-			"access for agents on the connection, and on production connections the user confirms first. Commands that administer the server, " +
-			"block, subscribe or change the session (SELECT, MULTI, CLIENT…) are refused; pass db instead of SELECT.",
+			"access for agents on the connection, and on production connections the user confirms first. Only commands on the keys of one " +
+			"database run: those that administer the server, block, subscribe, change the session, reach another database or server (SELECT, " +
+			"MULTI, CLIENT, MOVE, MIGRATE…) and scripts (EVAL, FCALL) are refused; pass db instead of SELECT.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in kvCommandIn) (*mcp.CallToolResult, kvCommandOut, error) {
 		g, k, db, caller, err := s.mcpKeyValue(ctx, req, in.kvIn)
 		if err != nil {
@@ -221,7 +225,7 @@ func (s *Server) registerKeyValueTools(server *mcp.Server, readOnly bool) {
 				return nil, kvCommandOut{}, errors.New("this command writes, and this token is read-only")
 			}
 
-			if err := s.mcpExternalWrite(ctx, req, caller, g, "keys", in.Command); err != nil {
+			if err := s.mcpExternalWrite(ctx, req, caller, g, "keys", in.Command, false); err != nil {
 				return nil, kvCommandOut{}, err
 			}
 		}
@@ -259,7 +263,7 @@ func (s *Server) registerKeyValueTools(server *mcp.Server, readOnly bool) {
 			return nil, kvWriteOut{}, err
 		}
 
-		if err := s.mcpExternalWrite(ctx, req, caller, g, "keys", describeCall("set", kvRef(db, in.Key), map[string]any{"type": in.Type})); err != nil {
+		if err := s.mcpExternalWrite(ctx, req, caller, g, "keys", describeCall("set", kvRef(db, in.Key), map[string]any{"type": in.Type}), false); err != nil {
 			return nil, kvWriteOut{}, err
 		}
 
@@ -281,7 +285,7 @@ func (s *Server) registerKeyValueTools(server *mcp.Server, readOnly bool) {
 			return nil, kvWriteOut{}, err
 		}
 
-		if err := s.mcpExternalWrite(ctx, req, caller, g, "keys", describeCall("expire", kvRef(db, in.Key), map[string]any{"ttl": in.TTL})); err != nil {
+		if err := s.mcpExternalWrite(ctx, req, caller, g, "keys", describeCall("expire", kvRef(db, in.Key), map[string]any{"ttl": in.TTL}), false); err != nil {
 			return nil, kvWriteOut{}, err
 		}
 
@@ -308,7 +312,7 @@ func (s *Server) registerKeyValueTools(server *mcp.Server, readOnly bool) {
 			return nil, kvWriteOut{}, err
 		}
 
-		if err := s.mcpExternalWrite(ctx, req, caller, g, "keys", describeCall("delete", "db"+fmt.Sprint(db), map[string]any{"keys": in.Keys})); err != nil {
+		if err := s.mcpExternalWrite(ctx, req, caller, g, "keys", describeCall("delete", "db"+fmt.Sprint(db), map[string]any{"keys": in.Keys}), false); err != nil {
 			return nil, kvWriteOut{}, err
 		}
 

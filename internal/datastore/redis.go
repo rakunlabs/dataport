@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/redis/go-redis/v9"
 
@@ -65,20 +65,13 @@ func redisDB(c *store.Connection) (int, error) {
 	return n, nil
 }
 
-var redisClients = newClients(func(c *redis.Client) {
-	redisCommands.Delete(c)
-
-	_ = c.Close()
-})
+var redisClients = newClients(func(c *redis.Client) { _ = c.Close() })
 
 type redisStore struct {
 	conn     *store.Connection
 	password string
 	db       int
 }
-
-// redisCommands are the servers' command tables by client, read once.
-var redisCommands sync.Map
 
 func openRedis(c *store.Connection, password string) (KeyValueStore, error) {
 	db, err := redisDB(c)
@@ -175,6 +168,11 @@ func (r *redisStore) fail(ctx context.Context, err error) error {
 		return nil
 	}
 
+	// Already the user's to fix, such as a key that exists.
+	if errors.Is(err, ErrBadRequest) {
+		return err
+	}
+
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -182,9 +180,17 @@ func (r *redisStore) fail(ctx context.Context, err error) error {
 	msg := err.Error()
 	auth := strings.HasPrefix(msg, "WRONGPASS") || strings.HasPrefix(msg, "NOAUTH") || strings.Contains(msg, "invalid username-password")
 
+	// A cluster's redirect names a node's address: the host is for
+	// administrators to see.
+	redirect := strings.HasPrefix(msg, "MOVED ") || strings.HasPrefix(msg, "ASK ") || strings.HasPrefix(msg, "CLUSTERDOWN")
+
 	var re redis.Error
-	if errors.As(err, &re) && !auth {
+	if errors.As(err, &re) && !auth && !redirect {
 		return refused("%s", msg)
+	}
+
+	if redirect {
+		err = fmt.Errorf("%w; the host is one node of a cluster: give the cluster's single endpoint instead", err)
 	}
 
 	return &engine.ConnError{Err: fmt.Errorf("%s; %w", r.conn.DBType, err), Auth: auth, UserCredentials: r.conn.UserCredentials}
@@ -316,13 +322,34 @@ func (r *redisStore) Scan(ctx context.Context, db int, req ScanKeys) (*ScanKeysR
 	// A key that expired since the scan reads as type none.
 	for i, k := range keys {
 		if t := types[i].Val(); t != "none" {
-			res.Keys = append(res.Keys, KeyInfo{Key: k, Type: t, TTL: ttlMillis(ttls[i].Val())})
+			res.Keys = append(res.Keys, KeyInfo{Key: keyText(k), Type: t, TTL: ttlMillis(ttls[i].Val())})
 		}
 	}
 
 	slices.SortFunc(res.Keys, func(a, b KeyInfo) int { return strings.Compare(a.Key, b.Key) })
 
 	return res, nil
+}
+
+// A key that is not UTF-8 travels as "base64:…", which JSON can hold;
+// keyName reads it back. A key whose name starts with "base64:" is encoded
+// too, so every "base64:" name is one to decode and no two keys look alike.
+func keyText(k string) string {
+	if utf8.ValidString(k) && !strings.HasPrefix(k, "base64:") {
+		return k
+	}
+
+	return "base64:" + base64.StdEncoding.EncodeToString([]byte(k))
+}
+
+func keyName(k string) string {
+	if rest, ok := strings.CutPrefix(k, "base64:"); ok {
+		if b, err := base64.StdEncoding.DecodeString(rest); err == nil {
+			return string(b)
+		}
+	}
+
+	return k
 }
 
 // ttlMillis is a PTTL answer in milliseconds, -1 for none.
@@ -335,6 +362,8 @@ func ttlMillis(d time.Duration) int64 {
 }
 
 func (r *redisStore) Get(ctx context.Context, db int, key string) (*KVValue, error) {
+	key = keyName(key)
+
 	c, done, err := r.client(db)
 	if err != nil {
 		return nil, err
@@ -390,6 +419,10 @@ func (r *redisStore) Get(ctx context.Context, db int, key string) (*KVValue, err
 		v.Value, v.Binary = binarySafe(v.Value)
 	}
 
+	// The readers above went by the real name; it goes out as JSON can
+	// hold it.
+	v.Key = keyText(key)
+
 	return v, nil
 }
 
@@ -436,12 +469,26 @@ func binarySafe(v any) (any, bool) {
 		return t, found
 	case []StreamEntry:
 		for _, e := range t {
+			fields := make(map[string]any, len(e.Fields))
+
 			for k, f := range e.Fields {
+				k2, b := enc(k)
+				found = found || b
+
 				if s, ok := f.(string); ok {
-					var b bool
-					e.Fields[k], b = enc(s)
+					f, b = enc(s)
 					found = found || b
 				}
+
+				fields[k2] = f
+			}
+
+			for k := range e.Fields {
+				delete(e.Fields, k)
+			}
+
+			for k, f := range fields {
+				e.Fields[k] = f
 			}
 		}
 
@@ -554,7 +601,7 @@ func (r *redisStore) getZSet(ctx context.Context, c *redis.Client, v *KVValue) e
 
 	members := make([]ZMember, len(zs))
 	for i, z := range zs {
-		members[i] = ZMember{Member: fmt.Sprint(z.Member), Score: z.Score}
+		members[i] = ZMember{Member: fmt.Sprint(z.Member), Score: Score(z.Score)}
 	}
 
 	v.Length, v.Value = n, members
@@ -591,10 +638,26 @@ func (r *redisStore) Set(ctx context.Context, db int, w KVWrite) error {
 	}
 	defer done()
 
+	w.Key = keyName(w.Key)
+
+	// The checks and the write run under WATCH, so a key created or
+	// expired meanwhile fails the transaction instead of being overwritten.
+	err = c.Watch(ctx, func(tx *redis.Tx) error {
+		return r.setIn(ctx, tx, w)
+	}, w.Key)
+	if errors.Is(err, redis.TxFailedErr) {
+		return refused("key %q changed while it was written; try again", w.Key)
+	}
+
+	return r.fail(ctx, err)
+}
+
+// setIn writes w within the WATCH of Set.
+func (r *redisStore) setIn(ctx context.Context, tx *redis.Tx, w KVWrite) error {
 	if w.New {
-		n, err := c.Exists(ctx, w.Key).Result()
+		n, err := tx.Exists(ctx, w.Key).Result()
 		if err != nil {
-			return r.fail(ctx, err)
+			return err
 		}
 
 		if n > 0 {
@@ -605,9 +668,9 @@ func (r *redisStore) Set(ctx context.Context, db int, w KVWrite) error {
 	ttl := time.Duration(-1)
 
 	if w.TTL == nil {
-		old, err := c.PTTL(ctx, w.Key).Result()
+		old, err := tx.PTTL(ctx, w.Key).Result()
 		if err != nil {
-			return r.fail(ctx, err)
+			return err
 		}
 
 		if old > 0 {
@@ -618,7 +681,7 @@ func (r *redisStore) Set(ctx context.Context, db int, w KVWrite) error {
 	}
 
 	// The old value goes and the new one comes in one transaction.
-	_, err = c.TxPipelined(ctx, func(p redis.Pipeliner) error {
+	_, err := tx.TxPipelined(ctx, func(p redis.Pipeliner) error {
 		p.Del(ctx, w.Key)
 
 		switch w.Type {
@@ -644,7 +707,7 @@ func (r *redisStore) Set(ctx context.Context, db int, w KVWrite) error {
 
 			zs := make([]redis.Z, len(z))
 			for i, m := range z {
-				zs[i] = redis.Z{Member: m.Member, Score: m.Score}
+				zs[i] = redis.Z{Member: m.Member, Score: float64(m.Score)}
 			}
 
 			p.ZAdd(ctx, w.Key, zs...)
@@ -657,7 +720,7 @@ func (r *redisStore) Set(ctx context.Context, db int, w KVWrite) error {
 		return nil
 	})
 
-	return r.fail(ctx, err)
+	return err
 }
 
 func toAny(l []string) []any {
@@ -670,6 +733,8 @@ func toAny(l []string) []any {
 }
 
 func (r *redisStore) Expire(ctx context.Context, db int, key string, seconds int64) (bool, error) {
+	key = keyName(key)
+
 	c, done, err := r.client(db)
 	if err != nil {
 		return false, err
@@ -687,6 +752,13 @@ func (r *redisStore) Expire(ctx context.Context, db int, key string, seconds int
 }
 
 func (r *redisStore) Delete(ctx context.Context, db int, keys []string) (int64, error) {
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = keyName(k)
+	}
+
+	keys = names
+
 	c, done, err := r.client(db)
 	if err != nil {
 		return 0, err
@@ -698,129 +770,103 @@ func (r *redisStore) Delete(ctx context.Context, db int, keys []string) (int64, 
 	return n, r.fail(ctx, err)
 }
 
-// refusedCommands change the connection's state, which a pool shares,
-// reach past one database, or administer the server.
-var refusedCommands = map[string]bool{
-	"select": true, "auth": true, "hello": true, "client": true, "reset": true, "quit": true,
-	"multi": true, "exec": true, "discard": true, "watch": true, "unwatch": true,
-	"monitor": true, "sync": true, "psync": true, "wait": true, "waitaof": true,
-	"flushall": true, "swapdb": true, "shutdown": true, "debug": true,
-	// Container commands that administer the server, whatever the
-	// subcommand.
-	"config": true, "acl": true, "module": true, "cluster": true, "latency": true, "slowlog": true,
-	"replicaof": true, "slaveof": true, "failover": true, "save": true, "bgsave": true, "bgrewriteaof": true, "pubsub": true,
+// Commands run from an allowlist of the commands that read or change the
+// keys of one database, decided here rather than by the server's command
+// table, which Redis 6 fills differently and an ACL may hide. Everything
+// else is refused: commands that change the connection's state (SELECT,
+// MULTI, CLIENT), block (BLPOP, XREAD BLOCK), subscribe, reach another
+// database or server (MOVE, COPY … DB, MIGRATE), administer the server, or
+// run scripts, which may do any of these whatever the grant (a script run
+// with EVAL_RO can still SELECT another database or loop forever).
+
+// readCommands only read keys of the selected database.
+var readCommands = setOf(
+	"bitcount", "bitfield_ro", "bitpos", "dbsize", "dump", "exists", "expiretime", "geodist", "geohash", "geopos",
+	"georadius_ro", "georadiusbymember_ro", "geosearch", "get", "getbit", "getrange", "hexists", "hexpiretime", "hget",
+	"hgetall", "hkeys", "hlen", "hmget", "hpexpiretime", "hpttl", "hrandfield", "hscan", "hstrlen", "httl", "hvals",
+	"keys", "lcs", "lindex", "llen", "lpos", "lrange", "mget", "pexpiretime", "pttl", "randomkey", "scan",
+	"scard", "sdiff", "sinter", "sintercard", "sismember", "smembers", "smismember", "sort_ro", "srandmember", "sscan",
+	"strlen", "substr", "sunion", "touch", "ttl", "type", "xlen", "xpending", "xrange", "xrevrange", "zcard", "zcount",
+	"zdiff", "zinter", "zintercard", "zlexcount", "zmscore", "zrandmember", "zrange", "zrangebylex", "zrangebyscore",
+	"zrank", "zrevrange", "zrevrangebylex", "zrevrangebyscore", "zrevrank", "zscan", "zscore", "zunion",
+	// About the server, without naming hosts (ROLE and INFO name replicas).
+	"ping", "echo", "time", "lastsave",
+	// JSON (RedisJSON, Redis 8 and Valkey's module).
+	"json.get", "json.mget", "json.type", "json.strlen", "json.arrlen", "json.arrindex", "json.objkeys", "json.objlen",
+	"json.resp",
+)
+
+// writeCommands change keys of the selected database only. PFCOUNT is one:
+// it rewrites the cache in the value it reads. RESTORE is left out: a
+// crafted payload can crash a server that does not check it.
+var writeCommands = setOf(
+	"append", "bitfield", "bitop", "copy", "decr", "decrby", "del", "expire", "expireat", "flushdb", "geoadd", "georadius",
+	"georadiusbymember", "geosearchstore", "getdel", "getex", "getset", "hdel", "hexpire", "hexpireat", "hgetdel", "hgetex",
+	"hincrby", "hincrbyfloat", "hmset", "hpersist", "hpexpire", "hpexpireat", "hset", "hsetex", "hsetnx", "incr", "incrby",
+	"incrbyfloat", "linsert", "lmove", "lmpop", "lpop", "lpush", "lpushx", "lrem", "lset", "ltrim", "mset", "msetnx",
+	"persist", "pexpire", "pexpireat", "pfadd", "pfcount", "pfmerge", "psetex", "rename", "renamenx", "rpop",
+	"rpoplpush", "rpush", "rpushx", "sadd", "sdiffstore", "set", "setbit", "setex", "setnx", "setrange", "sinterstore",
+	"smove", "sort", "spop", "srem", "sunionstore", "unlink", "xack", "xadd", "xautoclaim", "xclaim", "xdel", "xsetid",
+	"xtrim", "zadd", "zdiffstore", "zincrby", "zinterstore", "zmpop", "zpopmax", "zpopmin", "zrangestore", "zrem",
+	"zremrangebylex", "zremrangebyrank", "zremrangebyscore", "zunionstore",
+	"json.set", "json.mset", "json.merge", "json.del", "json.forget", "json.clear", "json.toggle", "json.numincrby",
+	"json.nummultby", "json.strappend", "json.arrappend", "json.arrinsert", "json.arrpop", "json.arrtrim",
+)
+
+// subcommands of container commands, by parent: true reads, false writes.
+// Others of these parents are refused.
+var subcommands = map[string]map[string]bool{
+	"object": {"encoding": true, "freq": true, "idletime": true, "refcount": true},
+	"memory": {"usage": true},
+	"xinfo":  {"stream": true, "groups": true, "consumers": true},
+	"xgroup": {"create": false, "createconsumer": false, "delconsumer": false, "destroy": false, "setid": false},
 }
 
-// refusedFlags mark commands that administer the server, block, or
-// subscribe.
-var refusedFlags = []string{"admin", "pubsub", "blocking"}
+func setOf(names ...string) map[string]bool {
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		m[n] = true
+	}
 
-func (r *redisStore) Classify(ctx context.Context, args []string) (CommandClass, error) {
+	return m
+}
+
+func (r *redisStore) Classify(_ context.Context, args []string) (CommandClass, error) {
 	name := strings.ToLower(args[0])
-	if refusedCommands[name] {
-		return 0, fmt.Errorf("%w: %s cannot run here", ErrBadRequest, strings.ToUpper(name))
+	refuse := func(what string) (CommandClass, error) {
+		return 0, fmt.Errorf("%w: %s cannot run here", ErrBadRequest, strings.ToUpper(what))
 	}
 
-	commands, err := r.commandTable(ctx)
-	if err != nil {
-		return 0, err
-	}
-
-	info, ok := commands[name]
-
-	// A container command (OBJECT, XGROUP, FUNCTION…) carries its flags on
-	// its subcommands, listed as parent|child.
-	if ok && len(args) > 1 {
-		if sub, found := commands[name+"|"+strings.ToLower(args[1])]; found {
-			info = sub
+	if subs, ok := subcommands[name]; ok {
+		if len(args) < 2 {
+			return 0, fmt.Errorf("%w: %s needs a subcommand", ErrBadRequest, strings.ToUpper(name))
 		}
-	}
 
-	if ok && len(info.Flags) == 0 && hasSubcommands(commands, name) {
-		// A subcommand the table does not list, or none given.
-		return 0, fmt.Errorf("%w: %s needs a known subcommand", ErrBadRequest, strings.ToUpper(name))
-	}
+		read, known := subs[strings.ToLower(args[1])]
+		if !known {
+			return refuse(name + " " + args[1])
+		}
 
-	if !ok {
-		// A command the table does not list, or a server that hides the
-		// table, may write.
-		if commands != nil {
-			return 0, fmt.Errorf("%w: unknown command %s", ErrBadRequest, strings.ToUpper(name))
+		if read {
+			return CommandRead, nil
 		}
 
 		return CommandWrite, nil
 	}
 
-	for _, f := range refusedFlags {
-		if slices.Contains(info.Flags, f) {
-			return 0, fmt.Errorf("%w: %s cannot run here", ErrBadRequest, strings.ToUpper(name))
-		}
-	}
-
-	if info.ReadOnly || slices.Contains(info.Flags, "readonly") {
+	switch {
+	case readCommands[name]:
 		return CommandRead, nil
+	case !writeCommands[name]:
+		return refuse(name)
 	}
 
-	// A subcommand without flags reports on the server (MEMORY STATS,
-	// SCRIPT EXISTS) or manages it; those that only read are let through.
-	if strings.Contains(info.Name, "|") && !slices.Contains(info.Flags, "write") {
-		if serverReads[info.Name] {
-			return CommandRead, nil
-		}
-
-		return 0, fmt.Errorf("%w: %s cannot run here", ErrBadRequest, strings.ToUpper(strings.ReplaceAll(info.Name, "|", " ")))
+	// COPY into another database reaches past this one.
+	if name == "copy" && len(args) > 3 && slices.ContainsFunc(args[3:], func(a string) bool { return strings.EqualFold(a, "db") }) {
+		return refuse("copy … db")
 	}
 
-	// Scripts and functions may write whatever they hold.
 	return CommandWrite, nil
-}
-
-// serverReads are subcommands without flags that only read.
-var serverReads = map[string]bool{
-	"memory|usage": true, "memory|stats": true, "memory|doctor": true, "script|exists": true,
-	"function|list": true, "function|dump": true, "function|stats": true, "command|info": true,
-	"command|count": true, "command|docs": true, "command|list": true, "command|getkeys": true,
-}
-
-// hasSubcommands tells a container command from a plain one.
-func hasSubcommands(commands map[string]*redis.CommandInfo, name string) bool {
-	for k := range commands {
-		if strings.HasPrefix(k, name+"|") {
-			return true
-		}
-	}
-
-	return false
-}
-
-// commandTable is the server's command table; nil where the server hides
-// it.
-func (r *redisStore) commandTable(ctx context.Context) (map[string]*redis.CommandInfo, error) {
-	c, done, err := r.client(r.db)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-
-	if t, ok := redisCommands.Load(c); ok {
-		if cmds, ok := t.(map[string]*redis.CommandInfo); ok {
-			return cmds, nil
-		}
-	}
-
-	cmds, err := c.Command(ctx).Result()
-	if err != nil {
-		var re redis.Error
-		if !errors.As(err, &re) {
-			return nil, r.fail(ctx, err)
-		}
-
-		cmds = nil
-	}
-
-	redisCommands.Store(c, cmds)
-
-	return cmds, nil
 }
 
 func (r *redisStore) Do(ctx context.Context, db int, args []string) (any, error) {

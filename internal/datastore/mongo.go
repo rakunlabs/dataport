@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/topology"
 
 	"github.com/rakunlabs/dataport/internal/engine"
 	"github.com/rakunlabs/dataport/internal/store"
@@ -46,6 +48,21 @@ func checkMongo(c *store.Connection) error {
 	_, err := mongoURI(c)
 
 	return err
+}
+
+// mongoParams are the connection string options the "params" option may
+// set, in lower case. Others are refused: authentication mechanisms that
+// sign in with the dataport server's own identity (MONGODB-OIDC from its
+// Kubernetes or cloud token, MONGODB-AWS from its role) and send it to the
+// host, and TLS options that read files on the server.
+var mongoParams = map[string]bool{
+	"authsource": true, "replicaset": true, "directconnection": true, "loadbalanced": true, "appname": true,
+	"readpreference": true, "readpreferencetags": true, "maxstalenessseconds": true, "readconcernlevel": true,
+	"w": true, "journal": true, "wtimeoutms": true, "retrywrites": true, "retryreads": true,
+	"compressors": true, "zlibcompressionlevel": true,
+	"connecttimeoutms": true, "sockettimeoutms": true, "serverselectiontimeoutms": true, "heartbeatfrequencyms": true,
+	"localthresholdms": true, "maxpoolsize": true, "minpoolsize": true, "maxidletimems": true, "maxconnecting": true,
+	"waitqueuetimeoutms": true, "timeoutms": true,
 }
 
 // mongoURI is the connection string of c, without its account.
@@ -89,7 +106,21 @@ func mongoURI(c *store.Connection) (string, error) {
 		}
 	}
 
-	q := u.Query()
+	// Options written in a connection string as the host pass the same
+	// check as the extra parameters.
+	q := url.Values{}
+	for k, v := range u.Query() {
+		if !mongoParams[strings.ToLower(k)] {
+			return "", fmt.Errorf("the connection string option %q is not allowed; TLS and the account are set by the connection's own fields", k)
+		}
+
+		q[k] = v
+	}
+
+	// A query needs a path before it: mongodb://a,b/?replicaSet=rs0.
+	if u.Path == "" {
+		u.Path = "/"
+	}
 
 	if p := strings.TrimSpace(c.Options["params"]); p != "" {
 		// One name=value a line, as the form takes them, or joined with &.
@@ -103,6 +134,10 @@ func mongoURI(c *store.Connection) (string, error) {
 		for k, v := range extra {
 			if strings.EqualFold(k, "username") || strings.EqualFold(k, "password") {
 				return "", errors.New("put the account in username and password, not in the parameters")
+			}
+
+			if !mongoParams[strings.ToLower(k)] {
+				return "", fmt.Errorf("the parameter %q is not allowed; TLS and the account are set by the connection's own fields", k)
 			}
 
 			q[k] = v
@@ -220,6 +255,10 @@ func (d mongoDialer) DialContext(ctx context.Context, network, addr string) (net
 	return d(ctx, network, addr)
 }
 
+// hostCodes are server errors whose messages may carry a host: shard and
+// replica set failures seen through mongos.
+var hostCodes = []int{6, 7, 89, 91, 133, 189, 9001, 11600, 11601, 11602}
+
 // fail turns a driver error into what the server shows: a refusal by the
 // database keeps its message, which names no host; failing to reach it is
 // a ConnError.
@@ -234,12 +273,26 @@ func (m *mongoStore) fail(ctx context.Context, err error) error {
 
 	auth := strings.Contains(err.Error(), "auth error") || strings.Contains(err.Error(), "AuthenticationFailed")
 
-	var se mongo.ServerError
-	if errors.As(err, &se) && !auth && !mongo.IsNetworkError(err) {
-		return refused("%s", err.Error())
+	var (
+		se  mongo.ServerError
+		sel topology.ServerSelectionError
+	)
+
+	switch {
+	case auth, mongo.IsNetworkError(err), mongo.IsTimeout(err), errors.As(err, &sel):
+		return &engine.ConnError{Err: fmt.Errorf("mongodb; %w", err), Auth: auth, UserCredentials: m.userCred}
+	case errors.As(err, &se):
+		// A router's errors about its shards may name their hosts.
+		for _, code := range hostCodes {
+			if se.HasErrorCode(code) {
+				return &engine.ConnError{Err: fmt.Errorf("mongodb; %w", err), UserCredentials: m.userCred}
+			}
+		}
 	}
 
-	return &engine.ConnError{Err: fmt.Errorf("mongodb; %w", err), Auth: auth, UserCredentials: m.userCred}
+	// The server's refusals, and the driver's own about a document it would
+	// not send, are the user's to fix.
+	return refused("%s", err.Error())
 }
 
 func (m *mongoStore) Close() { m.done() }
@@ -656,10 +709,51 @@ func (m *mongoStore) read(ctx context.Context, cur *mongo.Cursor, limit int) ([]
 // ////////////////////////////////////////////
 // Extended JSON
 
+// extJSON writes v in relaxed Extended JSON, except for the numbers that
+// would come back as another type: a 64-bit integer (read back as 32-bit
+// when small, and cut by JavaScript when beyond 2^53) and a whole double
+// (read back as an integer once JavaScript drops its ".0") keep their
+// $numberLong and $numberDouble forms.
 func extJSON(v any) (json.RawMessage, error) {
-	b, err := bson.MarshalExtJSON(v, false, false)
+	if raw, ok := v.(bson.Raw); ok {
+		var d bson.D
+		if err := bson.Unmarshal(raw, &d); err != nil {
+			return nil, err
+		}
+
+		v = d
+	}
+
+	b, err := bson.MarshalExtJSON(typedNumbers(v), false, false)
 
 	return json.RawMessage(b), err
+}
+
+func typedNumbers(v any) any {
+	switch t := v.(type) {
+	case bson.D:
+		out := make(bson.D, len(t))
+		for i, e := range t {
+			out[i] = bson.E{Key: e.Key, Value: typedNumbers(e.Value)}
+		}
+
+		return out
+	case bson.A:
+		out := make(bson.A, len(t))
+		for i, e := range t {
+			out[i] = typedNumbers(e)
+		}
+
+		return out
+	case int64:
+		return bson.D{{Key: "$numberLong", Value: strconv.FormatInt(t, 10)}}
+	case float64:
+		if t == math.Trunc(t) && !math.IsInf(t, 0) {
+			return bson.D{{Key: "$numberDouble", Value: strconv.FormatFloat(t, 'f', 1, 64)}}
+		}
+	}
+
+	return v
 }
 
 // extJSONValue writes a single value, which Extended JSON only takes

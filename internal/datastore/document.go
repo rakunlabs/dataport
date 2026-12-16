@@ -255,7 +255,20 @@ func CheckUpdate(req *UpdateRequest) error {
 	}
 
 	if hasReplace {
-		return checkObject("replacement", req.Replace, false)
+		if err := checkObject("replacement", req.Replace, false); err != nil {
+			return err
+		}
+
+		var m map[string]json.RawMessage
+		_ = json.Unmarshal(req.Replace, &m)
+
+		for k := range m {
+			if strings.HasPrefix(k, "$") {
+				return fmt.Errorf("%w: a replacement is a whole document; %s is an update operator", ErrBadRequest, k)
+			}
+		}
+
+		return nil
 	}
 
 	var v any
@@ -263,12 +276,40 @@ func CheckUpdate(req *UpdateRequest) error {
 		return fmt.Errorf("%w: the update is not valid JSON", ErrBadRequest)
 	}
 
-	switch v.(type) {
-	case map[string]any, []any:
-		return nil
+	operators := func(m map[string]any) bool {
+		if len(m) == 0 {
+			return false
+		}
+
+		for k := range m {
+			if !strings.HasPrefix(k, "$") {
+				return false
+			}
+		}
+
+		return true
 	}
 
-	return fmt.Errorf("%w: the update must be an object of update operators or a pipeline array", ErrBadRequest)
+	switch u := v.(type) {
+	case map[string]any:
+		if operators(u) {
+			return nil
+		}
+	case []any:
+		ok := len(u) > 0
+
+		for _, st := range u {
+			if m, isMap := st.(map[string]any); !isMap || len(m) != 1 || !operators(m) {
+				ok = false
+			}
+		}
+
+		if ok {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: the update must be an object of update operators, such as {\"$set\": {…}}, or a pipeline of stages", ErrBadRequest)
 }
 
 // CheckDocDelete reports what is wrong with a delete; as with updates,
@@ -283,6 +324,21 @@ func CheckDocDelete(filter json.RawMessage, many bool) error {
 	}
 
 	return nil
+}
+
+// ReplacesCollection tells a pipeline with $out, which creates or replaces
+// a whole collection: a schema change rather than a write of documents.
+func ReplacesCollection(pipeline json.RawMessage) bool {
+	var stages []map[string]json.RawMessage
+	_ = json.Unmarshal(pipeline, &stages)
+
+	for _, st := range stages {
+		if _, ok := st["$out"]; ok {
+			return true
+		}
+	}
+
+	return false
 }
 
 // CheckPipeline reports what is wrong with an aggregation pipeline and

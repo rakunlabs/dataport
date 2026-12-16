@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/rakunlabs/dataport/internal/engine"
@@ -124,8 +126,48 @@ type KVValue struct {
 }
 
 type ZMember struct {
-	Member string  `json:"member"`
-	Score  float64 `json:"score"`
+	Member string `json:"member"`
+	Score  Score  `json:"score"`
+}
+
+// Score is a sorted set score, written as a number, or as "inf" and "-inf"
+// which JSON has no number for.
+type Score float64
+
+func (s Score) MarshalJSON() ([]byte, error) {
+	switch f := float64(s); {
+	case math.IsInf(f, 1):
+		return []byte(`"inf"`), nil
+	case math.IsInf(f, -1):
+		return []byte(`"-inf"`), nil
+	}
+
+	return json.Marshal(float64(s))
+}
+
+func (s *Score) UnmarshalJSON(b []byte) error {
+	var text string
+	if json.Unmarshal(b, &text) == nil {
+		switch strings.ToLower(text) {
+		case "inf", "+inf":
+			*s = Score(math.Inf(1))
+		case "-inf":
+			*s = Score(math.Inf(-1))
+		default:
+			return fmt.Errorf("a score is a number, inf or -inf")
+		}
+
+		return nil
+	}
+
+	var f float64
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+
+	*s = Score(f)
+
+	return nil
 }
 
 type StreamEntry struct {
@@ -150,6 +192,19 @@ const (
 	MaxStringBytes = 1 << 20
 	maxKeyBytes    = 64 << 10
 )
+
+// MaxTTL is the longest time to live, in seconds: a duration longer than
+// this overflows, and Redis deletes a key given a negative one.
+const MaxTTL = int64(math.MaxInt64 / int64(time.Second))
+
+// CheckTTL reports a time to live too long to send.
+func CheckTTL(seconds int64) error {
+	if seconds > MaxTTL {
+		return fmt.Errorf("%w: the time to live is at most %d seconds", ErrBadRequest, MaxTTL)
+	}
+
+	return nil
+}
 
 // CheckKey reports an empty or overlong key.
 func CheckKey(key string) error {
@@ -176,6 +231,12 @@ func CheckScan(req *ScanKeys) error {
 func CheckWrite(w *KVWrite) error {
 	if err := CheckKey(w.Key); err != nil {
 		return err
+	}
+
+	if w.TTL != nil {
+		if err := CheckTTL(*w.TTL); err != nil {
+			return err
+		}
 	}
 
 	var err error
@@ -234,66 +295,139 @@ func CheckKeys(keys []string) error {
 }
 
 // ParseCommand splits a command line as redis-cli does: words apart by
-// spaces, "double quoted" with backslash escapes or 'single quoted'.
+// spaces, "double quoted" with backslash escapes (\n, \t, \xHH…) or
+// 'single quoted' with \' for a quote. A closing quote must end the word.
 func ParseCommand(line string) ([]string, error) {
-	var (
-		args    []string
-		cur     strings.Builder
-		inWord  bool
-		quote   rune
-		escaped bool
-	)
+	var args []string
 
-	for _, r := range line {
-		switch {
-		case escaped:
-			switch r {
-			case 'n':
-				r = '\n'
-			case 't':
-				r = '\t'
-			case 'r':
-				r = '\r'
-			}
+	bad := func(msg string) ([]string, error) { return nil, fmt.Errorf("%w: %s", ErrBadRequest, msg) }
+	b := []byte(line)
 
-			cur.WriteRune(r)
-
-			escaped = false
-		case quote == '"' && r == '\\':
-			escaped = true
-		case quote != 0 && r == quote:
-			quote = 0
-		case quote != 0:
-			cur.WriteRune(r)
-		case r == '"' || r == '\'':
-			quote, inWord = r, true
-		case r == ' ' || r == '\t' || r == '\n' || r == '\r':
-			if inWord {
-				args = append(args, cur.String())
-				cur.Reset()
-
-				inWord = false
-			}
-		default:
-			cur.WriteRune(r)
-
-			inWord = true
+	for i := 0; i < len(b); {
+		for i < len(b) && isSpace(b[i]) {
+			i++
 		}
-	}
 
-	if quote != 0 || escaped {
-		return nil, fmt.Errorf("%w: unclosed quote in the command", ErrBadRequest)
-	}
+		if i == len(b) {
+			break
+		}
 
-	if inWord {
-		args = append(args, cur.String())
+		var cur []byte
+
+		for i < len(b) && !isSpace(b[i]) {
+			switch b[i] {
+			case '"':
+				i++
+
+				for {
+					if i == len(b) {
+						return bad("unclosed quote in the command")
+					}
+
+					c := b[i]
+					if c == '"' {
+						i++
+
+						break
+					}
+
+					if c == '\\' && i+1 < len(b) {
+						i++
+
+						switch e := b[i]; e {
+						case 'n':
+							cur = append(cur, '\n')
+						case 'r':
+							cur = append(cur, '\r')
+						case 't':
+							cur = append(cur, '\t')
+						case 'b':
+							cur = append(cur, '\b')
+						case 'a':
+							cur = append(cur, '\a')
+						case 'x':
+							if i+2 < len(b) && isHex(b[i+1]) && isHex(b[i+2]) {
+								cur = append(cur, unhex(b[i+1])<<4|unhex(b[i+2]))
+								i += 2
+							} else {
+								cur = append(cur, 'x')
+							}
+						default:
+							cur = append(cur, e)
+						}
+
+						i++
+
+						continue
+					}
+
+					cur = append(cur, c)
+					i++
+				}
+
+				if i < len(b) && !isSpace(b[i]) {
+					return bad("a closing quote must be followed by a space")
+				}
+			case '\'':
+				i++
+
+				for {
+					if i == len(b) {
+						return bad("unclosed quote in the command")
+					}
+
+					c := b[i]
+					if c == '\'' {
+						i++
+
+						break
+					}
+
+					if c == '\\' && i+1 < len(b) && b[i+1] == '\'' {
+						cur = append(cur, '\'')
+						i += 2
+
+						continue
+					}
+
+					cur = append(cur, c)
+					i++
+				}
+
+				if i < len(b) && !isSpace(b[i]) {
+					return bad("a closing quote must be followed by a space")
+				}
+			default:
+				cur = append(cur, b[i])
+				i++
+			}
+		}
+
+		args = append(args, string(cur))
 	}
 
 	if len(args) == 0 {
-		return nil, fmt.Errorf("%w: command is required", ErrBadRequest)
+		return bad("command is required")
 	}
 
 	return args, nil
+}
+
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+func isHex(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func unhex(c byte) byte {
+	switch {
+	case c >= 'a':
+		return c - 'a' + 10
+	case c >= 'A':
+		return c - 'A' + 10
+	}
+
+	return c - '0'
 }
 
 // text is s as a JSON string when it is UTF-8.
