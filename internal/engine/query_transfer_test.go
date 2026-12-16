@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -205,5 +206,82 @@ INSERT INTO dst VALUES (4,'old','');`,
 	}
 	if _, err := m.QueryTransfer(ctx, c, "", c, "", QueryTransferRequest{SQL: "SELECT id, born FROM src", Target: base}); err == nil || !strings.Contains(err.Error(), "INSERT") {
 		t.Fatal(err)
+	}
+}
+
+// Rows waiting in a batch keep their own values: a source read into reused
+// scan targets must not leave every queued row holding the last one read,
+// as saz once did. Text, blobs, numbers and NULLs are checked row by row
+// for a table copy and a query transfer, with batches of several rows.
+func TestTransferBatchesKeepRowValues(t *testing.T) {
+	root := t.TempDir()
+	var seed strings.Builder
+	seed.WriteString("CREATE TABLE src (id INTEGER PRIMARY KEY, name TEXT, data BLOB, amount REAL);\n")
+	for i := 1; i <= 25; i++ {
+		name, data := fmt.Sprintf("'name-%d'", i), fmt.Sprintf("X'%02x%02x'", i, 255-i)
+		if i%7 == 0 {
+			name, data = "NULL", "NULL"
+		}
+		fmt.Fprintf(&seed, "INSERT INTO src VALUES (%d, %s, %s, %d.5);\n", i, name, data, i)
+	}
+	for file, stmts := range map[string]string{
+		"src.db": seed.String(),
+		"dst.db": "CREATE TABLE copy (id INTEGER PRIMARY KEY, name TEXT, data BLOB, amount REAL);",
+	} {
+		db, err := sql.Open("sqlite", filepath.Join(root, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(stmts); err != nil {
+			t.Fatal(err)
+		}
+		db.Close() //nolint:errcheck
+	}
+	if err := ConfigureFiles(root); err != nil {
+		t.Fatal(err)
+	}
+	defer ConfigureFiles("") //nolint:errcheck
+	m := NewManager(store.Limits{MaxOpen: 2}, time.Minute)
+	defer m.Close()
+	ctx := context.Background()
+	src := &store.Connection{ID: "src", DBType: "sqlite", Database: "src.db"}
+	dst := &store.Connection{ID: "dst", DBType: "sqlite", Database: "dst.db"}
+
+	const check = "SELECT id, name, hex(data), amount FROM %s ORDER BY id"
+	want, err := m.Execute(ctx, src, "", ExecRequest{SQL: fmt.Sprintf(check, "src"), ReadOnly: true, MaxRows: 100})
+	if err != nil || want.FirstError() != "" {
+		t.Fatal(want, err)
+	}
+	same := func(label string) {
+		t.Helper()
+		got, err := m.Execute(ctx, dst, "", ExecRequest{SQL: fmt.Sprintf(check, "copy"), ReadOnly: true, MaxRows: 100})
+		if err != nil || got.FirstError() != "" {
+			t.Fatal(got, err)
+		}
+		if fmt.Sprint(got.Results[0].Rows) != fmt.Sprint(want.Results[0].Rows) {
+			t.Fatalf("%s copied other values:\ngot  %v\nwant %v", label, got.Results[0].Rows, want.Results[0].Rows)
+		}
+	}
+
+	err = m.Transfer(ctx, src, "", dst, "", TransferRequest{Tables: []string{"src"}, Create: true, Data: true}, func(p TransferProgress) {
+		if p.Error != "" {
+			t.Errorf("table copy: %s", p.Error)
+		}
+	})
+	if err != nil || t.Failed() {
+		t.Fatal(err)
+	}
+	if got, err := m.Execute(ctx, dst, "", ExecRequest{SQL: "DROP TABLE copy; ALTER TABLE src RENAME TO copy"}); err != nil || got.FirstError() != "" {
+		t.Fatal(got, err)
+	}
+	same("table copy")
+
+	for _, batch := range []int{1, 4, 10, 100} {
+		tr := notebook.Transfer{ConnectionID: "dst", Table: "copy", Batch: batch, Wipe: true}
+		out, err := m.QueryTransfer(ctx, src, "", dst, "", QueryTransferRequest{SQL: "SELECT id, name, data, amount FROM src", Target: tr})
+		if err != nil || out.Inserted != 25 {
+			t.Fatalf("batch %d: %+v %v", batch, out, err)
+		}
+		same(fmt.Sprintf("query transfer, batch %d", batch))
 	}
 }
