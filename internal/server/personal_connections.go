@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"net/url"
 
 	"github.com/rakunlabs/dataport/internal/engine"
 	"github.com/rakunlabs/dataport/internal/store"
@@ -71,6 +72,7 @@ func (s *Server) checkPersonal(req *connectionRequest) string {
 	req.Access = nil
 	req.Limits = store.Limits{}
 	req.HideWorkspace, req.HideNotebooks, req.HideMCP, req.NotebookOnly = false, false, false, false
+	req.AllowClone = false
 
 	return ""
 }
@@ -87,6 +89,94 @@ func (s *Server) ownConnection(ctx context.Context, user *store.User, id string)
 	}
 
 	return c, nil
+}
+
+// cloneSource loads a connection the user may copy into their own: one of
+// their own, or a shared one they may use whose admin allows copies. A
+// shared one comes without its account, so its password is never used for
+// the copy; its proxy is kept, still sealed.
+func (s *Server) cloneSource(ctx context.Context, user *store.User, id string) (*store.Connection, error) {
+	if c, err := s.ownConnection(ctx, user, id); err == nil {
+		return c, nil
+	}
+
+	g, err := s.store.GetGrant(ctx, user, id)
+	if err != nil {
+		return nil, err
+	}
+
+	c := g.Connection
+	if c.OwnerID != "" || !c.AllowClone {
+		return nil, store.ErrNotFound
+	}
+
+	// The proxy's address comes along, not its password: sealed, it would
+	// let the copy reach any server through the admin's proxy account.
+	copied := *c
+	copied.Username, copied.PasswordEnc, copied.HasPassword = "", "", false
+	copied.Proxy = s.proxyWithoutPassword(c.ProxyEnc)
+	copied.ProxyEnc = ""
+
+	return &copied, nil
+}
+
+// proxyWithoutPassword gives a sealed proxy's URL with its password left
+// out, for the user to enter again; empty when there is none or it cannot
+// be read.
+func (s *Server) proxyWithoutPassword(enc string) string {
+	if enc == "" {
+		return ""
+	}
+
+	raw, err := s.cipher.Decrypt(enc)
+	if err != nil {
+		return ""
+	}
+
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+
+	if u.User != nil {
+		u.User = url.User(u.User.Username())
+	}
+
+	return u.String()
+}
+
+// cloneConnection gives the form for a copy of a connection the user may
+// copy: where it connects and how, without the account.
+func (s *Server) cloneConnection(w http.ResponseWriter, r *http.Request) {
+	if !s.personalAllowed(w) {
+		return
+	}
+
+	user := currentUser(r)
+
+	c, err := s.cloneSource(r.Context(), user, r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, err)
+
+		return
+	}
+
+	if engine.TargetOf(c) == engine.TargetFile && !s.personalFiles() {
+		writeError(w, http.StatusForbidden, "database files are not allowed for your own connections")
+
+		return
+	}
+
+	if c.OwnerID == user.ID {
+		s.showProxy(c)
+	}
+
+	writeJSON(w, http.StatusOK, &store.Connection{
+		ID: c.ID, Name: c.Name, Description: c.Description, DBType: c.DBType, Host: c.Host, Port: c.Port,
+		Database: c.Database, Username: c.Username, HasPassword: c.HasPassword, Proxy: c.Proxy, Options: c.Options,
+		Color: c.Color, ReadOnly: c.ReadOnly || c.OwnerID == "", Production: c.Production,
+		MaxRows: c.MaxRows, TimeoutMS: c.TimeoutMS, OwnerID: c.OwnerID,
+	})
 }
 
 func (s *Server) createPersonalConnection(w http.ResponseWriter, r *http.Request) {
@@ -137,10 +227,31 @@ func (s *Server) createPersonalConnection(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	// A copy keeps the source's sealed proxy when the form leaves it as it
+	// was, and for a copy of the user's own connection, its password too.
+	var src *store.Connection
+	if req.CloneOf != "" {
+		if src, err = s.cloneSource(ctx, user, req.CloneOf); err != nil {
+			writeStoreError(w, err)
+
+			return
+		}
+
+		c.ProxyEnc = src.ProxyEnc
+	}
+
 	if err := s.sealProxy(c, req.Proxy); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 
 		return
+	}
+
+	if !engine.SupportsProxy(c.DBType) {
+		c.ProxyEnc = ""
+	}
+
+	if src != nil && req.Password == nil && src.PasswordEnc != "" && sameTarget(src, c) && s.sameProxyEnc(src.ProxyEnc, c.ProxyEnc) {
+		c.PasswordEnc = src.PasswordEnc
 	}
 
 	if err := s.store.CreateConnection(ctx, c); err != nil {
@@ -249,7 +360,7 @@ func (s *Server) testPersonalConnection(w http.ResponseWriter, r *http.Request) 
 	user := currentUser(r)
 
 	s.testConnection(w, r, s.checkPersonal, func(ctx context.Context, id string) (*store.Connection, error) {
-		return s.ownConnection(ctx, user, id)
+		return s.cloneSource(ctx, user, id)
 	})
 }
 

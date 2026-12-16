@@ -140,6 +140,7 @@ func New(cfg *config.Config, st *store.Store, au *auth.Auth, ci *crypto.Cipher, 
 	user.POST("/my-connections/test", s.testPersonalConnection)
 	user.PUT("/my-connections/{id}", s.updatePersonalConnection)
 	user.DELETE("/my-connections/{id}", s.deletePersonalConnection)
+	user.GET("/my-connections/clone/{id}", s.cloneConnection)
 	user.GET("/my-connections/drivers", s.personalDrivers)
 	user.GET("/connections/{id}/schemas", s.schemas)
 	user.GET("/connections/{id}/objects", s.objects)

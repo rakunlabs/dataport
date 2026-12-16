@@ -43,6 +43,12 @@ type connectionRequest struct {
 	HideNotebooks bool `json:"hide_notebooks"`
 	HideMCP       bool `json:"hide_mcp"`
 	NotebookOnly  bool `json:"notebook_only"`
+	// AllowClone lets users copy the connection into their own ones.
+	AllowClone bool `json:"allow_clone"`
+	// CloneOf names the connection a new one copies: its saved proxy, and
+	// for an admin or the owner of a personal one its saved password, are
+	// kept when the form leaves them unchanged.
+	CloneOf string `json:"clone_of"`
 }
 
 func (req *connectionRequest) validate() string {
@@ -135,6 +141,7 @@ func (req *connectionRequest) apply(c *store.Connection) {
 	c.HideNotebooks = req.HideNotebooks
 	c.HideMCP = req.HideMCP || req.NotebookOnly
 	c.NotebookOnly = req.NotebookOnly
+	c.AllowClone = req.AllowClone
 }
 
 // adminListConnections lists the shared connections, then the personal
@@ -215,10 +222,33 @@ func (s *Server) adminCreateConnection(w http.ResponseWriter, r *http.Request) {
 		c.PasswordEnc = enc
 	}
 
+	var src *store.Connection
+
+	if req.CloneOf != "" {
+		var err error
+		if src, err = s.sharedConnection(r.Context(), req.CloneOf); err != nil {
+			writeStoreError(w, err)
+
+			return
+		}
+
+		c.ProxyEnc = src.ProxyEnc
+	}
+
 	if err := s.sealProxy(c, req.Proxy); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 
 		return
+	}
+
+	if !engine.SupportsProxy(c.DBType) {
+		c.ProxyEnc = ""
+	}
+
+	// A copy keeps the saved password only for the same server, reached the
+	// same way, as an edit of the connection would.
+	if src != nil && req.Password == nil && !c.UserCredentials && sameTarget(src, c) && s.sameProxyEnc(src.ProxyEnc, c.ProxyEnc) {
+		c.PasswordEnc = src.PasswordEnc
 	}
 
 	if err := s.store.CreateConnection(r.Context(), c); err != nil {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { session } from '@/lib/stores/session.svelte';
   import { t } from '@/lib/i18n/index.svelte';
   import { Boxes, FileJson, Database, ChevronRight, Folder, FolderOpen, Table2, KeyRound, Key, RefreshCw, Search, Lock, FilePlus2, LoaderCircle, TriangleAlert, X, ChevronsLeft } from '@lucide/svelte';
@@ -69,13 +70,32 @@
   }
 
   // While filtering, load every schema of the open connections so matches
-  // in collapsed schemas show up too.
+  // in collapsed schemas show up too: a few at a time, so a database with
+  // hundreds of schemas is not asked for all of them at once. Clearing the
+  // filter stops what has not started.
+  const filterLoads = 4;
+  let filterQueue: [string, string][] = [];
+  let filterActive = 0;
+  function pumpFilterLoads() {
+    while (filterActive < filterLoads && filterQueue.length) {
+      const [conn, schema] = filterQueue.shift()!;
+      const sk = `${conn}|${schema}`;
+      if (untrack(() => ws.objects[sk]?.loaded && ws.routines[sk]?.loaded)) continue;
+      filterActive++;
+      void Promise.allSettled([loadObjects(conn, schema), loadRoutines(conn, schema)]).finally(() => {
+        filterActive--;
+        pumpFilterLoads();
+      });
+    }
+  }
   $effect(() => {
+    filterQueue = [];
     if (!f) return;
     for (const c of workspaceConnections()) {
       if (!ws.expanded[c.id] || !isSQL(c)) continue;
-      for (const schema of ws.schemas[c.id]?.items ?? []) openSchema(c.id, schema);
+      for (const schema of ws.schemas[c.id]?.items ?? []) filterQueue.push([c.id, schema]);
     }
+    untrack(pumpFilterLoads);
   });
 
   // ////////////////////////////////////////////

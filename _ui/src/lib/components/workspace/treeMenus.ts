@@ -29,6 +29,7 @@ import {
   Trash2,
   Lock,
   LockOpen,
+  CopyPlus,
 } from '@lucide/svelte';
 import type { MenuItem } from '@/lib/components/workspace/TreeMenu.svelte';
 import {
@@ -51,6 +52,7 @@ import {
   openDocumentTab,
   openKeyValueTab,
   openVectorTab,
+  openSettings,
 } from '@/lib/stores/workspace.svelte';
 import { openToolDialog } from '@/lib/stores/dialogs.svelte';
 import { supportsUsers } from '@/lib/helper/userSql';
@@ -183,7 +185,23 @@ export function connectionMenu(c: ConnectionView): MenuItem[] {
       action: () => review(c, t('tree.createSchema'), sqlx.createSchemaSQL(c.db_type), false, ''),
     },
     { label: t('tree.collapse'), action: () => collapse(c.id) },
+    { sep: true },
+    {
+      label: t('tree.cloneToMine'),
+      icon: CopyPlus,
+      // The user's own connections copy from their page; shared ones when
+      // the admin allows copies.
+      hidden: !session.user?.can_create_connections || !(c.personal || c.allow_clone),
+      action: () => cloneToMine(c),
+    },
   ];
+}
+
+// cloneToMine opens the user's connections with a new one filled from c:
+// where it connects, without its account.
+function cloneToMine(c: ConnectionView) {
+  ws.cloneConnection = c.id;
+  openSettings('myConnections');
 }
 
 // collectionMenu is the menu of a vector or document database's

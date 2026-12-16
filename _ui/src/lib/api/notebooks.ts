@@ -75,7 +75,7 @@ export interface NotebookRun {
   notebook_name?: string;
   notebook_path?: string;
 }
-export interface NotebookRunFilter { notebook?: string; status?: string; source?: string; q?: string; mine?: boolean; limit?: number; offset?: number }
+export interface NotebookRunFilter { notebook?: string; status?: string; source?: string; q?: string; user?: string; from?: number; to?: number; mine?: boolean; limit?: number; offset?: number }
 export interface NotebookAccess { subject_type: string; subject_id: string; permission: string }
 export interface NotebookSubject { id: string; name: string; type: string }
 export interface NotebookContent { name: string; path: string; document: NotebookDocument }
@@ -89,7 +89,8 @@ export const deleteNotebook = (id: string) => api.del(`/notebooks/${id}`);
 export const publishNotebook = (id: string, version: number, publish: boolean) => api.post<Notebook>(`/notebooks/${id}/publish`, { version, publish });
 export const runNotebook = (id: string, body: NotebookRunRequest, signal?: AbortSignal) => api.post<NotebookResult | NotebookRun>(`/notebooks/${id}/run`, body, signal);
 export const listNotebookRuns = (id: string, offset: number, limit = 25) => api.get<NotebookRun[]>(`/notebooks/${id}/runs${qs({ limit, offset })}`);
-export const listAllNotebookRuns = (f: NotebookRunFilter) => api.get<NotebookRun[]>(`/notebook-runs${qs({ ...f, mine: f.mine ? '1' : undefined })}`);
+export const listAllNotebookRuns = (f: NotebookRunFilter) =>
+  api.get<{ items: NotebookRun[]; more: boolean }>(`/notebook-runs${qs({ ...f, mine: f.mine ? '1' : undefined })}`);
 export const cancelNotebookRun = (id: string, runId: string) => api.post(`/notebooks/${id}/runs/${runId}/cancel`);
 export const getNotebookAccess = (id: string) => api.get<NotebookAccess[]>(`/notebooks/${id}/access`);
 export const setNotebookAccess = (id: string, access: NotebookAccess[]) => api.put<NotebookAccess[]>(`/notebooks/${id}/access`, access);

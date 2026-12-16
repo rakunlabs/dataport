@@ -88,7 +88,7 @@
         {@const active = !query.trim() && category === c.key}
         <button
           type="button"
-          class="flex h-7 w-full items-center justify-between rounded-md px-2 text-left text-sm {active ? 'bg-row-active font-medium text-fg' : 'text-fg-2 hover:bg-hover'}"
+          class="flex min-h-7 w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-sm leading-tight {active ? 'bg-row-active font-medium text-fg' : 'text-fg-2 hover:bg-hover'}"
           aria-current={active ? 'page' : undefined}
           onclick={() => {
             category = c.key;
@@ -96,7 +96,7 @@
           }}
         >
           {t(c.labelKey)}
-          <span class="text-xs text-faint tabular-nums">{counts(c.key)}</span>
+          <span class="shrink-0 text-xs text-faint tabular-nums">{counts(c.key)}</span>
         </button>
       {/each}
     </nav>

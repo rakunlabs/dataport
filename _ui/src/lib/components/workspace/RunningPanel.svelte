@@ -20,19 +20,26 @@
   let now = $state(Date.now());
   let stopping = $state<Record<string, boolean>>({});
 
+  // A failing poll shows its error once, not every two seconds, until the
+  // list loads again.
+  let lastError = '';
+
   export async function refresh() {
     try {
       const [r, x] = await Promise.all([api.get<RunInfo[]>('/queries'), api.get<TxInfo[]>('/tx')]);
       runs = r.sort((a, b) => a.started_at - b.started_at);
       txs = x.sort((a, b) => a.started_at - b.started_at);
       loaded = true;
+      lastError = '';
     } catch (e) {
-      toast(errorMessage(e), 'error');
+      const msg = errorMessage(e);
+      if (msg !== lastError) toast(msg, 'error');
+      lastError = msg;
     }
   }
 
   void refresh();
-  const poll = setInterval(refresh, 2000);
+  const poll = setInterval(() => !document.hidden && void refresh(), 2000);
   const clock = setInterval(() => (now = Date.now()), 1000);
   onDestroy(() => {
     clearInterval(poll);

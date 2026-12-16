@@ -151,3 +151,113 @@ func TestNotebookOnlyConnection(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }
+
+// A shared connection is copied into a user's own only while the admin
+// allows it, and never with its account or its proxy's password; an
+// admin's duplicate keeps both for the same server.
+func TestCloneConnection(t *testing.T) {
+	env := newMCPEnv(t, "")
+	ctx := context.Background()
+	alice, bob := env.alice, env.bob
+	admin := &store.User{ID: "admin", Role: store.RoleAdmin}
+
+	setConnectionSettings(t, env, true, false)
+
+	pass, err := env.srv.cipher.Encrypt("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxy, err := env.srv.cipher.Encrypt("socks5://pu:ppass@proxy.internal:1080")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	src := &store.Connection{
+		Name: "warehouse", DBType: "postgres", Host: "db.internal", Port: 5432, Database: "dw",
+		Username: "svc", PasswordEnc: pass, ProxyEnc: proxy,
+		Access: []store.Access{{SubjectType: "user", SubjectID: alice.ID}},
+	}
+	if err := env.st.CreateConnection(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	clone := func(u *store.User) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/my-connections/clone/"+src.ID, nil)
+		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, u))
+		r.SetPathValue("id", src.ID)
+		w := httptest.NewRecorder()
+		env.srv.cloneConnection(w, r)
+
+		return w
+	}
+
+	if w := clone(alice); w.Code != http.StatusNotFound {
+		t.Fatalf("copied without the admin's leave: %d %s", w.Code, w.Body.String())
+	}
+
+	src.AllowClone = true
+	if err := env.st.UpdateConnection(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	if w := clone(bob); w.Code != http.StatusNotFound {
+		t.Fatalf("copied by a user without access: %d", w.Code)
+	}
+
+	w := clone(alice)
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+
+	body := w.Body.String()
+	if strings.Contains(body, "svc") || strings.Contains(body, "ppass") || strings.Contains(body, "xxxxx") ||
+		!strings.Contains(body, "db.internal") || !strings.Contains(body, "pu@proxy.internal") || strings.Contains(body, `"has_password":true`) {
+		t.Fatalf("form: %s", body)
+	}
+
+	// Saving the copy without a password keeps neither the source's
+	// password nor its proxy account.
+	req := map[string]any{"name": "mine", "db_type": "postgres", "host": "db.internal", "port": 5432, "database": "dw", "clone_of": src.ID}
+	w = connectionHTTP(t, env, alice, "POST", "/my-connections", "", req, env.srv.createPersonalConnection)
+	if w.Code != http.StatusCreated {
+		t.Fatal(w.Code, w.Body.String())
+	}
+
+	var mine store.Connection
+	_ = json.Unmarshal(w.Body.Bytes(), &mine)
+
+	saved, err := env.st.GetConnection(ctx, mine.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if saved.PasswordEnc != "" || saved.ProxyEnc != "" || saved.OwnerID != alice.ID || saved.AllowClone {
+		t.Fatalf("copy kept secrets: %+v", saved)
+	}
+
+	// An admin's duplicate keeps the password and proxy for the same server,
+	// and drops the password for another one.
+	dup := map[string]any{"name": "warehouse 2", "db_type": "postgres", "host": "db.internal", "port": 5432, "database": "dw2", "username": "svc", "clone_of": src.ID}
+	w = connectionHTTP(t, env, admin, "POST", "/admin/connections", "", dup, env.srv.adminCreateConnection)
+	if w.Code != http.StatusCreated {
+		t.Fatal(w.Code, w.Body.String())
+	}
+
+	_ = json.Unmarshal(w.Body.Bytes(), &mine)
+	if saved, _ = env.st.GetConnection(ctx, mine.ID); saved.PasswordEnc == "" || saved.ProxyEnc == "" {
+		t.Fatalf("duplicate lost its password or proxy: %+v", saved)
+	}
+
+	dup["host"] = "elsewhere.internal"
+	dup["name"] = "warehouse 3"
+	w = connectionHTTP(t, env, admin, "POST", "/admin/connections", "", dup, env.srv.adminCreateConnection)
+	if w.Code != http.StatusCreated {
+		t.Fatal(w.Code, w.Body.String())
+	}
+
+	_ = json.Unmarshal(w.Body.Bytes(), &mine)
+	if saved, _ = env.st.GetConnection(ctx, mine.ID); saved.PasswordEnc != "" {
+		t.Fatal("the password went to another server")
+	}
+}

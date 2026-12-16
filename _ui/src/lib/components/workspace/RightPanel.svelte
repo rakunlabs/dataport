@@ -12,22 +12,42 @@
 
   let running = $state<RunningPanel>();
 
+  const historyPage = 50;
   let history = $state<QueryLog[]>([]);
+  let historyMore = $state(false);
   let search = $state('');
   let loading = $state(false);
   let historyAbort: AbortController | undefined;
 
-  async function loadHistory() {
+  // append continues after the last entry shown, by time and id, so entries
+  // made meanwhile do not shift the list.
+  async function loadHistory(append = false) {
+    if (append && (loading || !historyMore)) return;
     historyAbort?.abort();
     const abort = (historyAbort = new AbortController());
     loading = true;
     try {
-      history = await api.get<QueryLog[]>('/history' + qs({ search: untrack(() => search), limit: 200 }), abort.signal);
+      const last = append ? history.at(-1) : undefined;
+      const page = await api.get<QueryLog[]>(
+        '/history' + qs({ search: untrack(() => search), limit: historyPage, before: last?.created_at, before_id: last?.id }),
+        abort.signal,
+      );
+      history = append ? [...history, ...page] : page;
+      historyMore = page.length === historyPage;
     } catch (e) {
       if (!abort.signal.aborted) toast(errorMessage(e), 'error');
     } finally {
       if (historyAbort === abort) loading = false;
     }
+  }
+
+  // The next page loads when the end of the list scrolls into view.
+  function sentinel(node: HTMLElement) {
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) void loadHistory(true);
+    });
+    io.observe(node);
+    return { destroy: () => io.disconnect() };
   }
 
   $effect(() => {
@@ -38,8 +58,9 @@
   let timer: ReturnType<typeof setTimeout>;
   function onsearch() {
     clearTimeout(timer);
-    timer = setTimeout(loadHistory, 250);
+    timer = setTimeout(() => loadHistory(), 250);
   }
+  $effect(() => () => clearTimeout(timer));
 
   const savedFiltered = $derived(
     ws.saved.filter((q) => !search || q.name.toLowerCase().includes(search.toLowerCase()) || q.sql.toLowerCase().includes(search.toLowerCase())),
@@ -64,7 +85,7 @@
   <div class="pane-head items-center gap-1 pr-1.5 pl-3">
     <span class="pane-title flex-1">{ws.rightPanel === 'history' ? t('app.history') : ws.rightPanel === 'running' ? t('running.title') : t('app.saved')}</span>
     {#if ws.rightPanel === 'history'}
-      <button class="icon-btn size-6" onclick={loadHistory} aria-label={t('common.refresh')}><RefreshCw size={13} class={loading ? 'animate-spin' : ''} /></button>
+      <button class="icon-btn size-6" onclick={() => loadHistory()} aria-label={t('common.refresh')}><RefreshCw size={13} class={loading ? 'animate-spin' : ''} /></button>
     {:else if ws.rightPanel === 'running'}
       <button class="icon-btn size-6" onclick={() => running?.refresh()} aria-label={t('common.refresh')}><RefreshCw size={13} /></button>
     {/if}
@@ -102,6 +123,11 @@
       {:else}
         <p class="px-4 py-8 text-center text-xs text-muted">{loading ? t('common.loading') : t('panel.noQueries')}</p>
       {/each}
+      {#if historyMore}
+        <div use:sentinel class="flex justify-center py-3">
+          <button class="btn text-xs" onclick={() => loadHistory(true)} disabled={loading}>{loading ? t('common.loading') : t('panel.loadMore')}</button>
+        </div>
+      {/if}
     {:else}
       {#each savedFiltered as q (q.id)}
         {@const conn = connection(q.connection_id)}

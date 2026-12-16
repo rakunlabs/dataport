@@ -41,6 +41,8 @@ export interface ConnectionView {
   hide_mcp?: boolean;
   // Usable in notebook cells only.
   notebook_only?: boolean;
+  // The user may copy it into their own connections.
+  allow_clone?: boolean;
 }
 
 // Pool settings; 0 or a missing field means "use the default".
@@ -83,6 +85,8 @@ export interface Connection {
   hide_notebooks: boolean;
   hide_mcp: boolean;
   notebook_only: boolean;
+  // Users with access may copy it into their own connections.
+  allow_clone?: boolean;
   created_at: number;
   updated_at: number;
   access: Access[];

@@ -16,10 +16,40 @@
 
   const pageSize = 50;
   let runs = $state<NotebookRun[]>([]);
+  let more = $state(false);
   let loading = $state(false);
   let status = $state('');
   let source = $state('');
   let mine = $state(false);
+  // Who ran it, by part of the username, and when it started: the last
+  // hour, day or week, or a custom range between two local times. Runs are
+  // kept for 14 days.
+  let user = $state('');
+  let userQuery = $state('');
+  const ranges = ['', '1h', '24h', '7d', 'custom'] as const;
+  const rangeMs: Record<string, number> = { '1h': 3600e3, '24h': 86400e3, '7d': 7 * 86400e3 };
+  let range = $state<(typeof ranges)[number]>('');
+  let from = $state('');
+  let to = $state('');
+  let userTimer: ReturnType<typeof setTimeout>;
+  function onuser() {
+    clearTimeout(userTimer);
+    userTimer = setTimeout(() => (userQuery = user.trim()), 250);
+  }
+  function timeWindow() {
+    if (range === 'custom') {
+      const f = from ? new Date(from).getTime() : 0;
+      const tt = to ? new Date(to).getTime() : 0;
+      return { from: f || undefined, to: tt || undefined };
+    }
+    return range ? { from: Date.now() - rangeMs[range] } : {};
+  }
+  const filtered = $derived(!!(status || source || mine || userQuery || range));
+  function clearFilters() {
+    status = source = user = userQuery = from = to = '';
+    range = '';
+    mine = false;
+  }
   let offset = $state(0);
   let open = $state(new Set<string>());
   let now = $state(Date.now());
@@ -31,8 +61,26 @@
     const mySeq = ++seq;
     loading = true;
     try {
-      const list = await nb.listAllNotebookRuns({ notebook: notebook || undefined, status: status || undefined, source: source || undefined, q: filter.trim() || undefined, mine, limit: pageSize, offset });
-      if (mySeq === seq) runs = list;
+      const res = await nb.listAllNotebookRuns({
+        notebook: notebook || undefined,
+        status: status || undefined,
+        source: source || undefined,
+        q: filter.trim() || undefined,
+        user: (!mine && userQuery) || undefined,
+        ...timeWindow(),
+        mine,
+        limit: pageSize,
+        offset,
+      });
+      if (mySeq !== seq) return;
+      // Runs expire: a page left empty steps back to the last one with runs.
+      if (!res.items.length && offset > 0) {
+        offset = Math.max(0, offset - pageSize);
+        void loadRuns();
+        return;
+      }
+      runs = res.items;
+      more = res.more;
     } catch (e) {
       if (mySeq === seq) toast(errorMessage(e), 'error');
     } finally {
@@ -45,11 +93,14 @@
       now = Date.now();
       if (runs.some((r) => r.status === 'running')) void loadRuns();
     }, 2000);
-    return () => clearInterval(poll);
+    return () => {
+      clearInterval(poll);
+      clearTimeout(userTimer);
+    };
   });
 
   $effect(() => {
-    void [status, source, mine, filter];
+    void [status, source, mine, filter, userQuery, range, from, to];
     untrack(() => { offset = 0; void loadRuns(); });
   });
 
@@ -79,15 +130,28 @@
 
 <div class="flex h-full min-h-0 flex-col">
   <div class="toolbar overflow-x-auto">
-    <select class="input w-auto text-xs" bind:value={status} aria-label={t('runs.status')}>
+    <select class="input w-auto shrink-0 text-xs" bind:value={status} aria-label={t('runs.status')}>
       <option value="">{t('runs.allStatuses')}</option>
       {#each ['running', 'completed', 'failed', 'cancelled', 'confirmation_required', 'preview'] as s}<option value={s}>{t(statusKey(s))}</option>{/each}
     </select>
-    <select class="input w-auto text-xs" bind:value={source} aria-label={t('runs.source')}>
+    <select class="input w-auto shrink-0 text-xs" bind:value={source} aria-label={t('runs.source')}>
       <option value="">{t('runs.allSources')}</option>
       {#each ['notebook', 'schedule', 'endpoint', 'mcp'] as s}<option value={s}>{t(`runs.from.${s}`)}</option>{/each}
     </select>
     <label class="flex shrink-0 items-center gap-1.5 px-1 text-xs"><input type="checkbox" bind:checked={mine} />{t('runs.mine')}</label>
+    {#if !mine}
+      <input class="input h-[26px] w-36 shrink-0 text-xs" placeholder={t('runs.userFilter')} aria-label={t('runs.user')} bind:value={user} oninput={onuser} />
+    {/if}
+    <select class="input w-auto shrink-0 text-xs" bind:value={range} aria-label={t('runs.started')}>
+      {#each ranges as r (r)}<option value={r}>{t(`admin.log.ranges.${r || 'all'}`)}</option>{/each}
+    </select>
+    {#if range === 'custom'}
+      <input class="input h-[26px] w-44 shrink-0 text-xs" type="datetime-local" bind:value={from} max={to || undefined} aria-label={t('admin.log.from')} title={t('admin.log.from')} />
+      <input class="input h-[26px] w-44 shrink-0 text-xs" type="datetime-local" bind:value={to} min={from || undefined} aria-label={t('admin.log.to')} title={t('admin.log.to')} />
+    {/if}
+    {#if filtered}
+      <button class="btn shrink-0 text-xs" onclick={clearFilters}>{t('runs.clearFilters')}</button>
+    {/if}
     <div class="flex-1"></div>
     <span class="shrink-0 text-xs text-faint" title={t('notebook.historyHint')}>{t('runs.retention')}</span>
     <button class="icon-btn" onclick={loadRuns} disabled={loading} title={t('common.refresh')} aria-label={t('common.refresh')}><RefreshCw size={14} class={loading ? 'animate-spin' : ''} /></button>
@@ -186,10 +250,11 @@
     {/if}
   </div>
 
-  {#if offset > 0 || runs.length === pageSize}
-    <div class="flex shrink-0 items-center gap-2 border-t border-line px-3 py-1.5">
-      <button class="btn" disabled={offset === 0 || loading} onclick={() => { offset = Math.max(0, offset - pageSize); void loadRuns(); }} aria-label={t('notebook.previous')}><ChevronRight size={13} class="rotate-180" /></button>
-      <button class="btn" disabled={runs.length < pageSize || loading} onclick={() => { offset += pageSize; void loadRuns(); }} aria-label={t('notebook.next')}><ChevronRight size={13} /></button>
+  {#if offset > 0 || more}
+    <div class="flex shrink-0 items-center justify-end gap-2 border-t border-line px-3 py-1.5 text-xs text-muted">
+      <button class="icon-btn size-6" disabled={offset === 0 || loading} onclick={() => { offset = Math.max(0, offset - pageSize); void loadRuns(); }} title={t('notebook.previous')} aria-label={t('notebook.previous')}><ChevronRight size={14} class="rotate-180" /></button>
+      <span class="tabular-nums">{t('runs.page', { page: offset / pageSize + 1 })}</span>
+      <button class="icon-btn size-6" disabled={!more || loading} onclick={() => { offset += pageSize; void loadRuns(); }} title={t('notebook.next')} aria-label={t('notebook.next')}><ChevronRight size={14} /></button>
     </div>
   {/if}
 </div>

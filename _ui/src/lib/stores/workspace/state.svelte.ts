@@ -151,6 +151,9 @@ export const ws = $state({
   rightPanel: '' as '' | 'history' | 'saved' | 'running',
   // Section shown in the settings tab.
   settingsSection: 'appearance',
+  // A connection to copy into the user's own, picked in the workspace; the
+  // settings page opens the form for it and clears it.
+  cloneConnection: '',
 });
 
 let tabSeq = 0;

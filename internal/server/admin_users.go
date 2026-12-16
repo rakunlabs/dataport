@@ -121,7 +121,14 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if n, err := s.store.CountActiveAdmins(ctx); err != nil || n <= 1 {
+		n, err := s.store.CountActiveAdmins(ctx)
+		if err != nil {
+			writeStoreError(w, err)
+
+			return
+		}
+
+		if n <= 1 {
 			writeError(w, http.StatusBadRequest, "at least one active admin is required")
 
 			return
@@ -187,7 +194,14 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if u.IsAdmin() && !u.Disabled {
-		if n, err := s.store.CountActiveAdmins(ctx); err != nil || n <= 1 {
+		n, err := s.store.CountActiveAdmins(ctx)
+		if err != nil {
+			writeStoreError(w, err)
+
+			return
+		}
+
+		if n <= 1 {
 			writeError(w, http.StatusBadRequest, "at least one active admin is required")
 
 			return

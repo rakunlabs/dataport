@@ -55,7 +55,9 @@ type QueryLogFilter struct {
 	ConnectionID string
 	Search       string
 	Source       string
-	Before       int64
+	// Status keeps entries of one outcome; "error" also takes "unreachable".
+	Status string
+	Before int64
 	// BeforeID, with Before, continues after the entry with that id and
 	// time, so entries of the same millisecond are not skipped between
 	// pages. Without it every entry of the Before millisecond is skipped.
@@ -65,9 +67,11 @@ type QueryLogFilter struct {
 	From  int64
 	To    int64
 	Limit int
+	// Offset skips that many entries, for numbered pages.
+	Offset int
 }
 
-func (s *Store) ListQueryLog(ctx context.Context, f QueryLogFilter) ([]*QueryLog, error) {
+func (f QueryLogFilter) where() (string, []any) {
 	var (
 		where []string
 		args  []any
@@ -93,6 +97,16 @@ func (s *Store) ListQueryLog(ctx context.Context, f QueryLogFilter) ([]*QueryLog
 		args = append(args, f.Source)
 	}
 
+	switch f.Status {
+	case "":
+	case "error":
+		where = append(where, "status IN (?, ?)")
+		args = append(args, "error", "unreachable")
+	default:
+		where = append(where, "status = ?")
+		args = append(args, f.Status)
+	}
+
 	switch {
 	case f.Before > 0 && f.BeforeID != "":
 		where = append(where, "(created_at < ? OR (created_at = ? AND id < ?))")
@@ -112,18 +126,28 @@ func (s *Store) ListQueryLog(ctx context.Context, f QueryLogFilter) ([]*QueryLog
 		args = append(args, f.To)
 	}
 
+	if len(where) == 0 {
+		return "", args
+	}
+
+	return " WHERE " + strings.Join(where, " AND "), args
+}
+
+func (s *Store) ListQueryLog(ctx context.Context, f QueryLogFilter) ([]*QueryLog, error) {
+	where, args := f.where()
+
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 100
 	}
 
 	query := "SELECT id, user_id, username, connection_id, connection_name, database_name, sql_text, status, error, row_count, duration_ms, source, created_at FROM " +
-		s.t("query_log")
-	if len(where) > 0 {
-		query += " WHERE " + strings.Join(where, " AND ")
-	}
-
-	query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+		s.t("query_log") + where + " ORDER BY created_at DESC, id DESC LIMIT ?"
 	args = append(args, f.Limit)
+
+	if f.Offset > 0 {
+		query += " OFFSET ?"
+		args = append(args, f.Offset)
+	}
 
 	rows, err := s.query(ctx, query, args...)
 	if err != nil {
@@ -144,6 +168,17 @@ func (s *Store) ListQueryLog(ctx context.Context, f QueryLogFilter) ([]*QueryLog
 	}
 
 	return list, rows.Err()
+}
+
+// CountQueryLog counts the entries the filter keeps, ignoring its paging.
+func (s *Store) CountQueryLog(ctx context.Context, f QueryLogFilter) (int64, error) {
+	f.Before, f.BeforeID = 0, ""
+	where, args := f.where()
+
+	var n int64
+	err := s.queryRow(ctx, "SELECT COUNT(*) FROM "+s.t("query_log")+where, args...).Scan(&n)
+
+	return n, err
 }
 
 // ////////////////////////////////////////////

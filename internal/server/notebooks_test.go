@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -658,9 +659,11 @@ func TestAllNotebookRuns(t *testing.T) {
 		if w.Code != 200 {
 			t.Fatal(w.Code, w.Body.String())
 		}
-		var out []store.NotebookRun
+		var out struct {
+			Items []store.NotebookRun `json:"items"`
+		}
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
-		return out
+		return out.Items
 	}
 	runs := list(env.bob, "")
 	if len(runs) != 1 || runs[0].Username != env.alice.Username || runs[0].NotebookName != "Team" || runs[0].Status != "completed" {
@@ -676,6 +679,13 @@ func TestAllNotebookRuns(t *testing.T) {
 	}
 	if len(list(env.bob, "?mine=1")) != 0 || len(list(env.alice, "?status=failed")) != 0 || len(list(env.alice, "?q=tea")) != 1 {
 		t.Fatal("filters ignored")
+	}
+	if len(list(env.bob, "?user="+env.alice.Username[:2])) != 1 || len(list(env.bob, "?user=nobody")) != 0 {
+		t.Fatal("user filter ignored")
+	}
+	future := strconv.FormatInt(time.Now().Add(time.Hour).UnixMilli(), 10)
+	if len(list(env.alice, "?from="+future)) != 0 || len(list(env.alice, "?to="+future)) != 1 {
+		t.Fatal("time filter ignored")
 	}
 
 	privateNotebooks(t, env)

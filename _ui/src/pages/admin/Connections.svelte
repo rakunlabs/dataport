@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t } from '@/lib/i18n/index.svelte';
-  import { Plus, Pencil, Trash2, Lock, LockOpen, Users, UsersRound, KeyRound, NotebookPen, EyeOff, UserRound } from '@lucide/svelte';
+  import { Plus, Pencil, Trash2, CopyPlus, Lock, LockOpen, Users, UsersRound, KeyRound, NotebookPen, EyeOff, UserRound } from '@lucide/svelte';
   import Page from '@/pages/admin/Page.svelte';
   import ConnectionForm from '@/pages/admin/ConnectionForm.svelte';
   import DbIcon from '@/lib/components/ui/DbIcon.svelte';
@@ -10,6 +10,8 @@
   import { errorMessage, toast } from '@/lib/stores/toast.svelte';
 
   let editing = $state<Connection | null | undefined>(undefined);
+  // A shared connection the form starts a new one from.
+  let cloning = $state<Connection | null>(null);
   let loaded = $state(false);
 
   async function load() {
@@ -52,7 +54,7 @@
           <th>{t('admin.conn.target')}</th>
           <th>{t('admin.conn.mode')}</th>
           <th>{t('admin.conn.access')}</th>
-          <th class="w-24"></th>
+          <th class="w-28"></th>
         </tr>
       </thead>
       <tbody>
@@ -102,9 +104,10 @@
                 </div>
               {/if}
             </td>
-            <td class="w-20 text-right whitespace-nowrap">
-              <button class="icon-btn" onclick={() => (editing = c)} aria-label={t('common.edit')}><Pencil size={14} /></button>
-              <button class="icon-btn hover:text-danger" onclick={() => remove(c)} aria-label={t('common.delete')}><Trash2 size={14} /></button>
+            <td class="w-28 text-right whitespace-nowrap">
+              <button class="icon-btn" onclick={() => (editing = c)} title={t('common.edit')} aria-label={t('common.edit')}><Pencil size={14} /></button>
+              <button class="icon-btn" onclick={() => { cloning = c; editing = null; }} title={t('admin.conn.duplicate')} aria-label={t('admin.conn.duplicate')}><CopyPlus size={14} /></button>
+              <button class="icon-btn hover:text-danger" onclick={() => remove(c)} title={t('common.delete')} aria-label={t('common.delete')}><Trash2 size={14} /></button>
             </td>
           </tr>
         {:else}
@@ -155,9 +158,14 @@
 {#if editing !== undefined}
   <ConnectionForm
     connection={editing}
-    onclose={() => (editing = undefined)}
+    clone={cloning}
+    onclose={() => {
+      editing = undefined;
+      cloning = null;
+    }}
     onsaved={async () => {
       editing = undefined;
+      cloning = null;
       await loadConnections();
     }}
   />

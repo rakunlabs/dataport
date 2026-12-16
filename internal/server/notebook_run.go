@@ -63,22 +63,32 @@ func (s *Server) allNotebookRuns(w http.ResponseWriter, r *http.Request) {
 		limit = 50
 	}
 	offset, _ := strconv.Atoi(q.Get("offset"))
+	from, _ := strconv.ParseInt(q.Get("from"), 10, 64)
+	to, _ := strconv.ParseInt(q.Get("to"), 10, 64)
 	f := store.NotebookRunFilter{
 		NotebookID: q.Get("notebook"), Status: q.Get("status"), Source: q.Get("source"),
-		Search: strings.TrimSpace(q.Get("q")), Limit: min(200, limit), Offset: max(0, offset),
+		Search: strings.TrimSpace(q.Get("q")), Username: strings.TrimSpace(q.Get("user")),
+		From: from, To: to,
+		Limit: min(200, limit), Offset: max(0, offset),
 	}
-	if len(f.Search) > 200 {
+	if len(f.Search) > 200 || len(f.Username) > 200 {
 		writeError(w, http.StatusBadRequest, "search is too long")
 		return
 	}
 	if q.Get("mine") != "" || !s.seesAllRuns(r.Context(), user) {
 		f.UserID = user.ID
 	}
+	// One more than asked tells whether another page follows, also when
+	// runs of notebooks the user cannot open are left out below.
+	pageSize := f.Limit
+	f.Limit++
 	list, err := s.store.ListAllNotebookRuns(r.Context(), f)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
+	more := len(list) > pageSize
+	list = list[:min(len(list), pageSize)]
 	// A run of a notebook the user may no longer open is left out.
 	out := make([]*store.NotebookRun, 0, len(list))
 	for _, run := range list {
@@ -89,7 +99,7 @@ func (s *Server) allNotebookRuns(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, run)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "more": more})
 }
 
 type notebookRunRequest struct {

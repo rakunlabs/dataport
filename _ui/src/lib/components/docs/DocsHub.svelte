@@ -51,10 +51,29 @@
   // Connections documented for everyone list their schemas themselves;
   // others take them from the tree, loaded on demand.
   const documented = $derived(new Set(list?.documented ?? []));
+  // A connection whose schemas failed to load is asked again only when the
+  // user opens it or refreshes, not on every poll: a sign-in the user
+  // cancelled must not come back by itself.
+  const retried = new Set<string>();
   $effect(() => {
     if (!list) return;
-    for (const c of sqlConnections()) if (open[c.id] && !documented.has(c.id)) void loadSchemas(c.id, 'failed');
+    for (const c of sqlConnections()) {
+      if (!open[c.id] || documented.has(c.id)) continue;
+      const first = !retried.has(c.id);
+      retried.add(c.id);
+      void loadSchemas(c.id, first ? 'failed' : false);
+    }
   });
+
+  function toggle(id: string) {
+    if (!open[id]) retried.delete(id);
+    open[id] = !open[id];
+  }
+
+  function refresh() {
+    retried.clear();
+    void load();
+  }
 
   const byKey = $derived(new Map((list?.docs ?? []).map((d) => [`${d.connection_id}|${d.schema}`, d])));
   const counts = $derived(
@@ -103,7 +122,7 @@
     {#if session.user?.role === 'admin'}
       <button class="btn" onclick={() => openSettings('docs')}><Settings size={14} /> {t('docsHub.settings')}</button>
     {/if}
-    <button class="icon-btn" onclick={load} disabled={loading} title={t('common.refresh')} aria-label={t('common.refresh')}>
+    <button class="icon-btn" onclick={refresh} disabled={loading} title={t('common.refresh')} aria-label={t('common.refresh')}>
       <RefreshCw size={14} class={loading ? 'animate-spin' : ''} />
     </button>
   </div>
@@ -136,7 +155,7 @@
         {@const node = ws.schemas[c.id]}
         {@const expanded = !!open[c.id]}
         <div class="mt-1">
-          <button class="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-hover" onclick={() => (open[c.id] = !expanded)} aria-expanded={expanded}>
+          <button class="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-hover" onclick={() => toggle(c.id)} aria-expanded={expanded}>
             {#if expanded}<ChevronDown size={14} class="text-faint" />{:else}<ChevronRight size={14} class="text-faint" />{/if}
             <DbIcon type={c.db_type} size={14} />
             <span class="font-medium">{c.name}</span>
@@ -148,7 +167,7 @@
             {#if !listed && node?.loading && !node.loaded}
               <p class="flex h-7 items-center gap-1.5 pl-9 text-xs text-muted"><LoaderCircle size={12} class="animate-spin" /> {t('common.loading')}</p>
             {:else if !listed && node?.error}
-              <p class="flex h-7 items-center gap-1.5 pl-9 text-xs text-danger"><TriangleAlert size={12} /> {node.error}</p>
+              <p class="flex min-h-7 items-start gap-1.5 py-1.5 pl-9 text-xs break-words text-danger [overflow-wrap:anywhere]"><TriangleAlert size={12} class="mt-px shrink-0" /> <span class="line-clamp-4" title={node.error}>{node.error}</span></p>
             {/if}
             {#if (listed || node?.loaded) && !schemas.length}
               <p class="h-7 pl-9 text-xs text-faint">{t('docsHub.noSchemas')}</p>

@@ -1,17 +1,37 @@
 <script lang="ts">
   import { t } from '@/lib/i18n/index.svelte';
-  import { Plus, Pencil, Trash2, Lock, LockOpen } from '@lucide/svelte';
+  import { Plus, Pencil, Trash2, Lock, LockOpen, CopyPlus } from '@lucide/svelte';
   import Page from '@/pages/admin/Page.svelte';
   import ConnectionForm from '@/pages/admin/ConnectionForm.svelte';
   import DbIcon from '@/lib/components/ui/DbIcon.svelte';
   import { api } from '@/lib/api/client';
   import type { Connection, PersonalConnectionList } from '@/lib/api/types';
-  import { loadConnections } from '@/lib/stores/workspace.svelte';
+  import { loadConnections, ws } from '@/lib/stores/workspace.svelte';
   import { errorMessage, toast } from '@/lib/stores/toast.svelte';
 
   // Connections the user created for themselves, while an admin allows it.
   let list = $state<PersonalConnectionList | null>(null);
   let editing = $state<Connection | null | undefined>(undefined);
+  // The connection a new one is copied from: one of the user's own, or a
+  // shared one the workspace asked to copy.
+  let cloning = $state<Connection | null>(null);
+
+  async function startClone(id: string) {
+    try {
+      cloning = await api.get<Connection>(`/my-connections/clone/${id}`);
+      editing = null;
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    }
+  }
+
+  // The workspace's "Copy to my connections" opens here with the form.
+  $effect(() => {
+    const id = ws.cloneConnection;
+    if (!id || !list?.enabled) return;
+    ws.cloneConnection = '';
+    void startClone(id);
+  });
 
   async function load() {
     try {
@@ -56,7 +76,7 @@
           <th>{t('admin.conn.name')}</th>
           <th>{t('admin.conn.target')}</th>
           <th>{t('admin.conn.mode')}</th>
-          <th class="w-24"></th>
+          <th class="w-28"></th>
         </tr>
       </thead>
       <tbody>
@@ -83,9 +103,10 @@
                 {/if}
               </div>
             </td>
-            <td class="w-20 text-right whitespace-nowrap">
-              <button class="icon-btn" onclick={() => (editing = c)} aria-label={t('common.edit')}><Pencil size={14} /></button>
-              <button class="icon-btn hover:text-danger" onclick={() => remove(c)} aria-label={t('common.delete')}><Trash2 size={14} /></button>
+            <td class="w-28 text-right whitespace-nowrap">
+              <button class="icon-btn" onclick={() => (editing = c)} title={t('common.edit')} aria-label={t('common.edit')}><Pencil size={14} /></button>
+              <button class="icon-btn" onclick={() => startClone(c.id)} title={t('admin.conn.duplicate')} aria-label={t('admin.conn.duplicate')}><CopyPlus size={14} /></button>
+              <button class="icon-btn hover:text-danger" onclick={() => remove(c)} title={t('common.delete')} aria-label={t('common.delete')}><Trash2 size={14} /></button>
             </td>
           </tr>
         {:else}
@@ -101,10 +122,15 @@
 {#if editing !== undefined}
   <ConnectionForm
     connection={editing}
+    clone={cloning}
     personal
-    onclose={() => (editing = undefined)}
+    onclose={() => {
+      editing = undefined;
+      cloning = null;
+    }}
     onsaved={async () => {
       editing = undefined;
+      cloning = null;
       await reload();
     }}
   />

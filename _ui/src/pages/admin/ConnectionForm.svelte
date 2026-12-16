@@ -16,15 +16,24 @@
 
   // personal is a connection users create for themselves: a shared account,
   // the server's pool defaults, and no access list or visibility options.
+  // clone fills a new connection from another one; its saved proxy, and
+  // the password where the server allows, are kept unless changed.
   let {
     connection,
+    clone = null,
     personal = false,
     onclose,
     onsaved,
-  }: { connection: Connection | null; personal?: boolean; onclose: () => void; onsaved: () => void } = $props();
+  }: { connection: Connection | null; clone?: Connection | null; personal?: boolean; onclose: () => void; onsaved: () => void } = $props();
 
   // svelte-ignore state_referenced_locally
   const c = connection;
+  // svelte-ignore state_referenced_locally
+  const src = c ? null : clone;
+  // svelte-ignore state_referenced_locally
+  const ownForm = personal;
+  // The values the form starts from: the connection edited or the one copied.
+  const from = c ?? src;
   // svelte-ignore state_referenced_locally
   const base = personal ? '/my-connections' : '/admin/connections';
 
@@ -37,33 +46,35 @@
   const odbcDialects = $derived(personal ? (own?.odbc_dialects ?? []) : admin.odbcDialects);
 
   let form = $state({
-    name: c?.name ?? '',
-    description: c?.description ?? '',
-    db_type: c?.db_type ?? 'postgres',
-    host: c?.host ?? '',
-    port: c?.port || ('' as number | ''),
-    database: c?.database ?? '',
-    username: c?.username ?? '',
+    name: c?.name ?? (src ? t('admin.conn.copyName', { name: src.name }).slice(0, 100) : ''),
+    description: from?.description ?? '',
+    db_type: from?.db_type ?? 'postgres',
+    host: from?.host ?? '',
+    port: from?.port || ('' as number | ''),
+    database: from?.database ?? '',
+    username: from?.username ?? '',
     password: '',
-    options: { ...(c?.options ?? {}) } as Record<string, string>,
-    color: c?.color ?? '',
-    read_only: c?.read_only ?? true,
-    production: c?.production ?? false,
-    user_credentials: c?.user_credentials ?? false,
-    limits: { ...(c?.limits ?? {}) } as Limits,
-    max_rows: c?.max_rows || ('' as number | ''),
-    timeout_s: (c ? Math.round(c.timeout_ms / 1000) : 0) || ('' as number | ''),
-    access: (c?.access ?? []).map((a) => ({ ...a })) as Access[],
-    hide_workspace: c?.hide_workspace ?? false,
-    hide_notebooks: c?.hide_notebooks ?? false,
-    hide_mcp: c?.hide_mcp ?? false,
-    notebook_only: c?.notebook_only ?? false,
-    proxy: c?.proxy ?? '',
+    options: { ...(from?.options ?? {}) } as Record<string, string>,
+    color: from?.color ?? '',
+    read_only: from?.read_only ?? true,
+    production: from?.production ?? false,
+    user_credentials: ownForm ? false : (from?.user_credentials ?? false),
+    limits: { ...(from?.limits ?? {}) } as Limits,
+    max_rows: from?.max_rows || ('' as number | ''),
+    timeout_s: (from ? Math.round(from.timeout_ms / 1000) : 0) || ('' as number | ''),
+    access: (from?.access ?? []).map((a) => ({ ...a })) as Access[],
+    hide_workspace: from?.hide_workspace ?? false,
+    hide_notebooks: from?.hide_notebooks ?? false,
+    hide_mcp: from?.hide_mcp ?? false,
+    notebook_only: from?.notebook_only ?? false,
+    allow_clone: from?.allow_clone ?? false,
+    proxy: from?.proxy ?? '',
   });
 
-  // A new connection starts by choosing the database.
-  let step = $state<'pick' | 'details'>(c ? 'details' : 'pick');
-  let changePassword = $state(!c);
+  // A new connection starts by choosing the database; a copy has one.
+  let step = $state<'pick' | 'details'>(from ? 'details' : 'pick');
+  // A copy keeps the source's saved password until the user types one.
+  let changePassword = $state(!c && !src?.has_password);
   let busy = $state(false);
   let testing = $state(false);
   let test = $state<{ ok: boolean; message?: string; duration_ms?: number } | null>(null);
@@ -99,19 +110,27 @@
   // These sign in with an account, or with an API key in the password alone.
   const keyOrAccount = $derived(['milvus', 'elasticsearch', 'opensearch', 'chroma'].includes(form.db_type));
   // The proxy goes with the request only when it was changed; the saved one
-  // stays as it is otherwise, its password masked in the form.
-  const proxyChanged = $derived(form.proxy.trim() !== (c?.proxy ?? ''));
+  // stays as it is otherwise, its password masked in the form. A copy keeps
+  // the source's saved proxy the same way; one shown without its password
+  // is sent as typed.
+  const proxyChanged = $derived(
+    c
+      ? form.proxy.trim() !== (c.proxy ?? '')
+      : src
+        ? !(form.proxy.trim() === (src.proxy ?? '') && (src.proxy ?? '').includes(':xxxxx@'))
+        : form.proxy.trim() !== '',
+  );
   const proxyAvailable = $derived(!!driver?.proxy);
   // Open when a proxy or limits are saved, then as the user leaves them:
   // bound to the form, they would fold while being typed in.
   // svelte-ignore state_referenced_locally
-  let proxyOpen = $state(!!c?.proxy);
+  let proxyOpen = $state(!!from?.proxy);
   // svelte-ignore state_referenced_locally
-  let limitsOpen = $state(Object.values(c?.limits ?? {}).some(Boolean));
+  let limitsOpen = $state(Object.values(from?.limits ?? {}).some(Boolean));
   // An Oracle connection names its servers by host and port, or by a full
   // connect descriptor as in tnsnames.ora.
   // svelte-ignore state_referenced_locally
-  let useDescriptor = $state(!!c?.options?.descriptor);
+  let useDescriptor = $state(!!from?.options?.descriptor);
 
   function setDescriptor(on: boolean) {
     useDescriptor = on;
@@ -127,9 +146,26 @@
     target === 'file' ? !!form.database : target === 'dsn' ? !!form.options.dsn : !!form.host || hostOptional || (useDescriptor && !!form.options.descriptor),
   );
 
+  // A copy keeps the saved password only for the same server and account;
+  // once those change, the password field opens for a new one.
+  const sameServer = $derived(
+    !!src &&
+      form.db_type === src.db_type &&
+      form.host.trim().toLowerCase() === (src.host ?? '').trim().toLowerCase() &&
+      (Number(form.port) || 0) === (src.port || 0) &&
+      form.username.trim() === (src.username ?? '') &&
+      (form.options.dsn ?? '') === (src.options?.dsn ?? '') &&
+      (form.options.descriptor ?? '') === (src.options?.descriptor ?? '') &&
+      (form.options.params ?? '') === (src.options?.params ?? '') &&
+      !proxyChanged,
+  );
+  $effect(() => {
+    if (src?.has_password && !sameServer) changePassword = true;
+  });
+
   function choose() {
     // Options of another database type do not apply.
-    if (form.db_type !== (c?.db_type ?? '')) form.options = {};
+    if (form.db_type !== (from?.db_type ?? '')) form.options = {};
     if (target === 'file' || personal) form.user_credentials = false;
     step = 'details';
   }
@@ -158,6 +194,8 @@
       hide_notebooks: form.hide_notebooks,
       hide_mcp: form.hide_mcp,
       notebook_only: form.notebook_only,
+      allow_clone: form.allow_clone,
+      clone_of: src?.id ?? '',
       proxy: proxyChanged ? form.proxy.trim() : null,
     };
   }
@@ -166,7 +204,7 @@
     testing = true;
     test = null;
     try {
-      test = await api.post(`${base}/test`, { ...body(), id: c?.id ?? '' });
+      test = await api.post(`${base}/test`, { ...body(), id: c?.id ?? src?.id ?? '' });
     } catch (e) {
       test = { ok: false, message: errorMessage(e) };
     } finally {
@@ -192,7 +230,7 @@
 </script>
 
 <Modal
-  title={c ? t('admin.conn.edit', { name: c.name }) : step === 'pick' ? t('picker.title') : t('admin.conn.newOf', { type: dbLabel(form.db_type) })}
+  title={c ? t('admin.conn.edit', { name: c.name }) : src ? t('admin.conn.copyOf', { name: src.name }) : step === 'pick' ? t('picker.title') : t('admin.conn.newOf', { type: dbLabel(form.db_type) })}
   {onclose}
   width={step === 'pick' ? 'max-w-3xl' : 'max-w-2xl'}
 >
@@ -200,6 +238,11 @@
     <DbPicker {drivers} {filesEnabled} bind:selected={form.db_type} onnext={choose} />
   {:else}
   <form id="conn-form" onsubmit={submit} class="space-y-5">
+    {#if src}
+      <p class="rounded-md bg-sunken px-3 py-2 text-xs text-muted">
+        {personal && !src.has_password ? t('admin.conn.copyHintPersonal') : t('admin.conn.copyHint')}
+      </p>
+    {/if}
     <section class="grid grid-cols-6 gap-3">
       <div class="col-span-4">
         <label class="label" for="c-name">{t('admin.conn.name')}</label>
@@ -207,7 +250,7 @@
       </div>
       <div class="col-span-2">
         <span class="label">{t('admin.conn.type')}</span>
-        {#if c}
+        {#if from}
           <span class="input flex items-center gap-2 bg-sunken"><DbIcon type={form.db_type} /> {dbLabel(form.db_type)}</span>
         {:else}
           <button type="button" class="input flex items-center gap-2 text-left hover:bg-hover" onclick={() => (step = 'pick')} title={t('picker.change')}>
@@ -379,7 +422,7 @@
           <PasswordInput id="c-pass" class="input font-mono" bind:value={form.password} autocomplete="new-password" />
         {:else}
           <button type="button" class="input text-left text-muted" onclick={() => (changePassword = true)}>
-            {c?.has_password ? t('admin.unchanged') : t('admin.notSet')}
+            {from?.has_password ? (src ? t('admin.conn.copiedPassword') : t('admin.unchanged')) : t('admin.notSet')}
           </button>
         {/if}
       </div>
@@ -438,12 +481,12 @@
     <section class="grid grid-cols-3 gap-3">
       <div>
         <span class="label">{t('admin.conn.mode')}</span>
-        <label class="flex h-6 items-center gap-2 text-sm">
-          <input type="checkbox" bind:checked={form.read_only} />
+        <label class="flex min-h-6 items-start gap-2 py-0.5 text-sm leading-snug">
+          <input type="checkbox" class="mt-0.5 shrink-0" bind:checked={form.read_only} />
           {personal ? t('myConn.readOnly') : t('admin.conn.readOnlyAll')}
         </label>
-        <label class="flex h-6 items-center gap-2 text-sm" title={t('admin.conn.productionHint')}>
-          <input type="checkbox" bind:checked={form.production} disabled={form.read_only} />
+        <label class="flex min-h-6 items-start gap-2 py-0.5 text-sm leading-snug" title={t('admin.conn.productionHint')}>
+          <input type="checkbox" class="mt-0.5 shrink-0" bind:checked={form.production} disabled={form.read_only} />
           {t('admin.conn.production')}
         </label>
       </div>
@@ -484,6 +527,13 @@
         </label>
       </div>
       <p class="hint mt-1">{form.notebook_only ? t('admin.conn.notebookOnlyHint') : t('admin.conn.visibilityHint')}</p>
+      <label class="mt-2 flex min-h-6 items-start gap-2 py-0.5 text-sm leading-snug">
+        <input type="checkbox" class="mt-0.5 shrink-0" bind:checked={form.allow_clone} />
+        <span>
+          {t('admin.conn.allowClone')}
+          <span class="block text-xs text-muted">{t('admin.conn.allowCloneHint')}</span>
+        </span>
+      </label>
     </section>
 
     <details class="group rounded-md border border-line" bind:open={limitsOpen}>
@@ -511,7 +561,7 @@
       <button class="btn-outline" onclick={onclose}>{t('common.cancel')}</button>
       <button class="btn-primary" onclick={choose}>{t('picker.next')} <ChevronRight size={14} /></button>
     {:else}
-      {#if !c}<button class="btn-outline mr-auto" onclick={() => (step = 'pick')}><ChevronLeft size={14} /> {t('picker.back')}</button>{/if}
+      {#if !from}<button class="btn-outline mr-auto" onclick={() => (step = 'pick')}><ChevronLeft size={14} /> {t('picker.back')}</button>{/if}
       <button class="btn-outline" onclick={onclose}>{t('common.cancel')}</button>
       <button class="btn-primary" form="conn-form" disabled={busy}>{c ? t('admin.conn.saveChanges') : t('admin.conn.create')}</button>
     {/if}

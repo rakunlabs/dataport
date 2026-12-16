@@ -386,6 +386,36 @@ func TestQueryLogPagesSameMillisecond(t *testing.T) {
 	}
 }
 
+// Numbered pages: the count ignores paging, offset skips whole entries and
+// the "error" status takes unreachable connections too.
+func TestQueryLogCountOffsetStatus(t *testing.T) {
+	ctx := context.Background()
+
+	for name, s := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			for i, st := range []string{"ok", "ok", "error", "unreachable", "rejected"} {
+				if err := s.AddQueryLog(ctx, &QueryLog{UserID: "u", SQL: "select 1", Status: st, CreatedAt: int64(1000 + i)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			f := QueryLogFilter{UserID: "u", Limit: 2, Offset: 2}
+			if n, err := s.CountQueryLog(ctx, f); err != nil || n != 5 {
+				t.Fatalf("count: %d %v", n, err)
+			}
+			page, err := s.ListQueryLog(ctx, f)
+			if err != nil || len(page) != 2 || page[0].Status != "error" || page[1].Status != "ok" {
+				t.Fatalf("offset page: %+v %v", page, err)
+			}
+
+			f = QueryLogFilter{UserID: "u", Status: "error"}
+			if n, err := s.CountQueryLog(ctx, f); err != nil || n != 2 {
+				t.Fatalf("error count: %d %v", n, err)
+			}
+		})
+	}
+}
+
 // The last active admin can be neither demoted nor deleted; the check runs
 // in the same transaction as the change.
 func TestLastAdmin(t *testing.T) {

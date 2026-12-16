@@ -27,24 +27,35 @@ func (s *Server) drivers(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) adminLogs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 
-	list, err := s.store.ListQueryLog(r.Context(), store.QueryLogFilter{
+	f := store.QueryLogFilter{
 		UserID:       q.Get("user_id"),
 		ConnectionID: q.Get("connection_id"),
 		Search:       q.Get("search"),
 		Source:       q.Get("source"),
+		Status:       q.Get("status"),
 		Before:       parseInt64(q.Get("before")),
 		BeforeID:     q.Get("before_id"),
 		From:         parseInt64(q.Get("from")),
 		To:           parseInt64(q.Get("to")),
 		Limit:        int(parseInt64(q.Get("limit"))),
-	})
+		Offset:       int(max(0, parseInt64(q.Get("offset")))),
+	}
+
+	list, err := s.store.ListQueryLog(r.Context(), f)
 	if err != nil {
 		writeStoreError(w, err)
 
 		return
 	}
 
-	writeJSON(w, http.StatusOK, list)
+	total, err := s.store.CountQueryLog(r.Context(), f)
+	if err != nil {
+		writeStoreError(w, err)
+
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"items": list, "total": total})
 }
 
 func (s *Server) adminGetSessionLifetime(w http.ResponseWriter, _ *http.Request) {

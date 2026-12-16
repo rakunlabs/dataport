@@ -118,9 +118,7 @@ func (s *Store) notebookPermission(ctx context.Context, u *User, n *Notebook, sh
 		if err := rows.Scan(&p); err != nil {
 			return "", err
 		}
-		if p == "edit" || permission == "" || p == "run" && permission == "view" {
-			permission = p
-		}
+		permission = strongerPermission(permission, p)
 	}
 	return permission, rows.Err()
 }
@@ -174,6 +172,13 @@ func (s *Store) ListNotebooks(ctx context.Context, u *User) ([]*Notebook, error)
 		return nil, err
 	}
 	owners := map[string]string{}
+	// The user's access to every notebook, read once rather than per row.
+	var access map[string]string
+	if !u.IsAdmin() && !shared {
+		if access, err = s.notebookAccessOf(ctx, u); err != nil {
+			return nil, err
+		}
+	}
 	for _, n := range list {
 		if _, ok := owners[n.OwnerID]; !ok {
 			if o, err := s.GetUser(ctx, n.OwnerID); err == nil {
@@ -183,15 +188,47 @@ func (s *Store) ListNotebooks(ctx context.Context, u *User) ([]*Notebook, error)
 			}
 		}
 		n.OwnerName = owners[n.OwnerID]
-		n.Permission, err = s.notebookPermission(ctx, u, n, shared)
-		if err != nil {
-			return nil, err
+		switch {
+		case u.IsAdmin() || n.OwnerID == u.ID:
+			n.Permission = "owner"
+		case shared:
+			n.Permission = "edit"
+		default:
+			n.Permission = access[n.ID]
 		}
 		// The listing carries metadata only, never SQL or published content.
 		n.Document = notebook.Document{}
 		n.Published = nil
 	}
 	return list, nil
+}
+
+// notebookAccessOf gives the user's strongest permission on each notebook
+// shared with them, by notebook id.
+func (s *Store) notebookAccessOf(ctx context.Context, u *User) (map[string]string, error) {
+	rows, err := s.query(ctx, "SELECT notebook_id, permission FROM "+s.t("notebook_access")+" WHERE subject_type = 'everyone' OR (subject_type = 'user' AND subject_id = ?) OR (subject_type = 'group' AND subject_id IN (SELECT group_id FROM "+s.t("group_members")+" WHERE user_id = ?))", u.ID, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck
+	out := map[string]string{}
+	for rows.Next() {
+		var id, p string
+		if err := rows.Scan(&id, &p); err != nil {
+			return nil, err
+		}
+		out[id] = strongerPermission(out[id], p)
+	}
+	return out, rows.Err()
+}
+
+// strongerPermission keeps the stronger of two shared permissions:
+// edit, then run, then view.
+func strongerPermission(have, p string) string {
+	if p == "edit" || have == "" || p == "run" && have == "view" {
+		return p
+	}
+	return have
 }
 
 func (s *Store) SaveNotebook(ctx context.Context, n *Notebook) error {
@@ -306,6 +343,12 @@ type NotebookRunFilter struct {
 	Source     string
 	// Search matches the notebook's name or path.
 	Search string
+	// Username keeps runs of users whose name contains it.
+	Username string
+	// From and To keep runs started in [From, To), in Unix milliseconds;
+	// zero leaves that side open.
+	From   int64
+	To     int64
 	Limit  int
 	Offset int
 }
@@ -342,6 +385,18 @@ func (s *Store) ListAllNotebookRuns(ctx context.Context, f NotebookRunFilter) ([
 		like := "%" + strings.ToLower(f.Search) + "%"
 		q += " AND (LOWER(n.name) LIKE ? OR LOWER(n.path) LIKE ?)"
 		args = append(args, like, like)
+	}
+	if f.Username != "" {
+		q += " AND LOWER(COALESCE(u.username, '')) LIKE ?"
+		args = append(args, "%"+strings.ToLower(f.Username)+"%")
+	}
+	if f.From > 0 {
+		q += " AND r.created_at >= ?"
+		args = append(args, f.From)
+	}
+	if f.To > 0 {
+		q += " AND r.created_at < ?"
+		args = append(args, f.To)
 	}
 	q += " ORDER BY r.created_at DESC LIMIT ? OFFSET ?"
 	args = append(args, f.Limit, f.Offset)

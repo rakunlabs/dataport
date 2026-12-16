@@ -53,10 +53,13 @@ type Connection struct {
 	HideMCP       bool `json:"hide_mcp"`
 	// NotebookOnly allows the connection only in notebook cells: queries,
 	// the schema browser, tools and agents' direct calls are refused.
-	NotebookOnly bool     `json:"notebook_only"`
-	CreatedAt    int64    `json:"created_at"`
-	UpdatedAt    int64    `json:"updated_at"`
-	Access       []Access `json:"access"`
+	NotebookOnly bool `json:"notebook_only"`
+	// AllowClone lets users with access copy the connection into their own
+	// connections, without its username and password.
+	AllowClone bool     `json:"allow_clone"`
+	CreatedAt  int64    `json:"created_at"`
+	UpdatedAt  int64    `json:"updated_at"`
+	Access     []Access `json:"access"`
 
 	// Owner is set at runtime when Username and the password are a user's
 	// own account, so the engine keeps a separate pool for that user.
@@ -164,9 +167,12 @@ type ConnectionView struct {
 	HideNotebooks bool `json:"hide_notebooks"`
 	HideMCP       bool `json:"hide_mcp"`
 	NotebookOnly  bool `json:"notebook_only"`
+	// AllowClone is set when the user may copy the connection into their
+	// own connections.
+	AllowClone bool `json:"allow_clone"`
 }
 
-const connectionColumns = "id, name, description, db_type, host, port, database_name, username, password_enc, options, color, read_only, production, user_credentials, max_rows, timeout_ms, limits, owner_id, hide_workspace, hide_notebooks, hide_mcp, notebook_only, created_at, updated_at, proxy_enc"
+const connectionColumns = "id, name, description, db_type, host, port, database_name, username, password_enc, options, color, read_only, production, user_credentials, max_rows, timeout_ms, limits, owner_id, hide_workspace, hide_notebooks, hide_mcp, notebook_only, created_at, updated_at, proxy_enc, allow_clone"
 
 func scanConnection(row interface{ Scan(...any) error }) (*Connection, error) {
 	var (
@@ -177,11 +183,12 @@ func scanConnection(row interface{ Scan(...any) error }) (*Connection, error) {
 		userCreds  int
 		limits     string
 		hide       [4]int
+		allowClone int
 	)
 
 	if err := row.Scan(&c.ID, &c.Name, &c.Description, &c.DBType, &c.Host, &c.Port, &c.Database, &c.Username,
 		&c.PasswordEnc, &options, &c.Color, &readOnly, &production, &userCreds, &c.MaxRows, &c.TimeoutMS, &limits,
-		&c.OwnerID, &hide[0], &hide[1], &hide[2], &hide[3], &c.CreatedAt, &c.UpdatedAt, &c.ProxyEnc); err != nil {
+		&c.OwnerID, &hide[0], &hide[1], &hide[2], &hide[3], &c.CreatedAt, &c.UpdatedAt, &c.ProxyEnc, &allowClone); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -193,6 +200,7 @@ func scanConnection(row interface{ Scan(...any) error }) (*Connection, error) {
 	c.Production = production != 0
 	c.UserCredentials = userCreds != 0
 	c.HideWorkspace, c.HideNotebooks, c.HideMCP, c.NotebookOnly = hide[0] != 0, hide[1] != 0, hide[2] != 0, hide[3] != 0
+	c.AllowClone = allowClone != 0
 	c.Limits = parseLimits(limits)
 	c.HasPassword = c.PasswordEnc != ""
 	c.Options = map[string]string{}
@@ -279,11 +287,11 @@ func (s *Store) CreateConnection(ctx context.Context, c *Connection) error {
 
 	return wrapWriteErr(s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, s.q("INSERT INTO "+s.t("connections")+" ("+connectionColumns+
-			") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+			") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
 			c.ID, c.Name, c.Description, c.DBType, c.Host, c.Port, c.Database, c.Username, c.PasswordEnc,
 			string(options), c.Color, b2i(c.ReadOnly), b2i(c.Production), b2i(c.UserCredentials), c.MaxRows, c.TimeoutMS,
 			limitsJSON(c.Limits), c.OwnerID, b2i(c.HideWorkspace), b2i(c.HideNotebooks), b2i(c.HideMCP), b2i(c.NotebookOnly),
-			ts, ts, c.ProxyEnc); err != nil {
+			ts, ts, c.ProxyEnc, b2i(c.AllowClone)); err != nil {
 			return err
 		}
 
@@ -306,10 +314,10 @@ func (s *Store) UpdateConnection(ctx context.Context, c *Connection) error {
 		res, err := tx.ExecContext(ctx, s.q("UPDATE "+s.t("connections")+
 			" SET name = ?, description = ?, db_type = ?, host = ?, port = ?, database_name = ?, username = ?, password_enc = ?,"+
 			" options = ?, color = ?, read_only = ?, production = ?, user_credentials = ?, max_rows = ?, timeout_ms = ?, limits = ?,"+
-			" hide_workspace = ?, hide_notebooks = ?, hide_mcp = ?, notebook_only = ?, updated_at = ?, proxy_enc = ? WHERE id = ?"),
+			" hide_workspace = ?, hide_notebooks = ?, hide_mcp = ?, notebook_only = ?, updated_at = ?, proxy_enc = ?, allow_clone = ? WHERE id = ?"),
 			c.Name, c.Description, c.DBType, c.Host, c.Port, c.Database, c.Username, c.PasswordEnc,
 			string(options), c.Color, b2i(c.ReadOnly), b2i(c.Production), b2i(c.UserCredentials), c.MaxRows, c.TimeoutMS,
-			limitsJSON(c.Limits), b2i(c.HideWorkspace), b2i(c.HideNotebooks), b2i(c.HideMCP), b2i(c.NotebookOnly), c.UpdatedAt, c.ProxyEnc, c.ID)
+			limitsJSON(c.Limits), b2i(c.HideWorkspace), b2i(c.HideNotebooks), b2i(c.HideMCP), b2i(c.NotebookOnly), c.UpdatedAt, c.ProxyEnc, b2i(c.AllowClone), c.ID)
 		if err != nil {
 			return err
 		}
@@ -433,6 +441,7 @@ func (g *Grant) View() ConnectionView {
 		HideNotebooks:   c.HideNotebooks,
 		HideMCP:         c.HideMCP,
 		NotebookOnly:    c.NotebookOnly,
+		AllowClone:      c.AllowClone && c.OwnerID == "",
 	}
 }
 
