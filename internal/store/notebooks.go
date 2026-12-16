@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/rakunlabs/dataport/internal/notebook"
 )
@@ -21,7 +22,13 @@ type Notebook struct {
 	CreatedAt        int64              `json:"created_at"`
 	UpdatedAt        int64              `json:"updated_at"`
 	Permission       string             `json:"permission"`
+	// Set in listings: the owner's username.
+	OwnerName string `json:"owner_name,omitempty"`
 }
+
+// SubjectEveryone shares a notebook with every user who may use notebooks;
+// its subject id is empty.
+const SubjectEveryone = "everyone"
 
 type NotebookAccess struct {
 	SubjectType string `json:"subject_type"`
@@ -57,11 +64,50 @@ func scanNotebook(row interface{ Scan(...any) error }) (*Notebook, error) {
 	return &n, nil
 }
 
+// NotebookAccessSetting holds who may use notebooks and whether they may
+// keep notebooks private; see NotebooksShared.
+const NotebookAccessSetting = "notebook_access"
+
+// NotebooksShared reports whether every notebook is open to every user who
+// may use notebooks, to view, run and edit, whatever its sharing list says.
+// It is the default; an admin can allow private notebooks instead. It is
+// read on every use, so every replica applies a change at once.
+func (s *Store) NotebooksShared(ctx context.Context) (bool, error) {
+	raw, err := s.GetSetting(ctx, NotebookAccessSetting)
+	if errors.Is(err, ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var v struct {
+		AllowPrivate bool `json:"allow_private"`
+	}
+	if json.Unmarshal([]byte(raw), &v) != nil {
+		return true, nil
+	}
+	return !v.AllowPrivate, nil
+}
+
 func (s *Store) NotebookPermission(ctx context.Context, u *User, n *Notebook) (string, error) {
 	if u.IsAdmin() || n.OwnerID == u.ID {
 		return "owner", nil
 	}
-	rows, err := s.query(ctx, "SELECT permission FROM "+s.t("notebook_access")+" WHERE notebook_id = ? AND ((subject_type = 'user' AND subject_id = ?) OR (subject_type = 'group' AND subject_id IN (SELECT group_id FROM "+s.t("group_members")+" WHERE user_id = ?)))", n.ID, u.ID, u.ID)
+	shared, err := s.NotebooksShared(ctx)
+	if err != nil {
+		return "", err
+	}
+	return s.notebookPermission(ctx, u, n, shared)
+}
+
+func (s *Store) notebookPermission(ctx context.Context, u *User, n *Notebook, shared bool) (string, error) {
+	if u.IsAdmin() || n.OwnerID == u.ID {
+		return "owner", nil
+	}
+	if shared {
+		return "edit", nil
+	}
+	rows, err := s.query(ctx, "SELECT permission FROM "+s.t("notebook_access")+" WHERE notebook_id = ? AND (subject_type = 'everyone' OR (subject_type = 'user' AND subject_id = ?) OR (subject_type = 'group' AND subject_id IN (SELECT group_id FROM "+s.t("group_members")+" WHERE user_id = ?)))", n.ID, u.ID, u.ID)
 	if err != nil {
 		return "", err
 	}
@@ -101,8 +147,12 @@ func (s *Store) GetNotebook(ctx context.Context, u *User, id string, byPath bool
 func (s *Store) ListNotebooks(ctx context.Context, u *User) ([]*Notebook, error) {
 	q := "SELECT " + notebookColumns + " FROM " + s.t("notebooks") + " n"
 	var args []any
-	if !u.IsAdmin() {
-		q += " WHERE owner_id = ? OR EXISTS (SELECT 1 FROM " + s.t("notebook_access") + " a WHERE a.notebook_id = n.id AND ((a.subject_type = 'user' AND a.subject_id = ?) OR (a.subject_type = 'group' AND a.subject_id IN (SELECT group_id FROM " + s.t("group_members") + " WHERE user_id = ?))))"
+	shared, err := s.NotebooksShared(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !u.IsAdmin() && !shared {
+		q += " WHERE owner_id = ? OR EXISTS (SELECT 1 FROM " + s.t("notebook_access") + " a WHERE a.notebook_id = n.id AND (a.subject_type = 'everyone' OR (a.subject_type = 'user' AND a.subject_id = ?) OR (a.subject_type = 'group' AND a.subject_id IN (SELECT group_id FROM " + s.t("group_members") + " WHERE user_id = ?))))"
 		args = []any{u.ID, u.ID, u.ID}
 	}
 	rows, err := s.query(ctx, q+" ORDER BY updated_at DESC LIMIT 500", args...)
@@ -123,8 +173,17 @@ func (s *Store) ListNotebooks(ctx context.Context, u *User) ([]*Notebook, error)
 	if err != nil {
 		return nil, err
 	}
+	owners := map[string]string{}
 	for _, n := range list {
-		n.Permission, err = s.NotebookPermission(ctx, u, n)
+		if _, ok := owners[n.OwnerID]; !ok {
+			if o, err := s.GetUser(ctx, n.OwnerID); err == nil {
+				owners[n.OwnerID] = o.Username
+			} else {
+				owners[n.OwnerID] = ""
+			}
+		}
+		n.OwnerName = owners[n.OwnerID]
+		n.Permission, err = s.notebookPermission(ctx, u, n, shared)
 		if err != nil {
 			return nil, err
 		}
@@ -232,6 +291,78 @@ type NotebookRun struct {
 	CancelRequested bool            `json:"cancel_requested"`
 	CreatedAt       int64           `json:"created_at"`
 	UpdatedAt       int64           `json:"updated_at"`
+	// Set in the list of every run: the notebook and who ran it.
+	NotebookName string `json:"notebook_name,omitempty"`
+	NotebookPath string `json:"notebook_path,omitempty"`
+	Username     string `json:"username,omitempty"`
+}
+
+// NotebookRunFilter narrows the list of every notebook run.
+type NotebookRunFilter struct {
+	// UserID keeps the runs of one user; empty keeps everyone's.
+	UserID     string
+	NotebookID string
+	Status     string
+	Source     string
+	// Search matches the notebook's name or path.
+	Search string
+	Limit  int
+	Offset int
+}
+
+// ListAllNotebookRuns lists runs across notebooks, newest first, with the
+// notebook's name and path and the username of who ran each.
+func (s *Store) ListAllNotebookRuns(ctx context.Context, f NotebookRunFilter) ([]*NotebookRun, error) {
+	cols := ""
+	for i, c := range strings.Split(notebookRunColumns, ", ") {
+		if i > 0 {
+			cols += ", "
+		}
+		cols += "r." + c
+	}
+	q := "SELECT " + cols + ", n.name, n.path, COALESCE(u.username, '') FROM " + s.t("notebook_runs") + " r JOIN " + s.t("notebooks") + " n ON n.id = r.notebook_id LEFT JOIN " + s.t("users") + " u ON u.id = r.user_id WHERE 1 = 1"
+	var args []any
+	if f.UserID != "" {
+		q += " AND r.user_id = ?"
+		args = append(args, f.UserID)
+	}
+	if f.NotebookID != "" {
+		q += " AND r.notebook_id = ?"
+		args = append(args, f.NotebookID)
+	}
+	if f.Status != "" {
+		q += " AND r.status = ?"
+		args = append(args, f.Status)
+	}
+	if f.Source != "" {
+		q += " AND r.source = ?"
+		args = append(args, f.Source)
+	}
+	if f.Search != "" {
+		like := "%" + strings.ToLower(f.Search) + "%"
+		q += " AND (LOWER(n.name) LIKE ? OR LOWER(n.path) LIKE ?)"
+		args = append(args, like, like)
+	}
+	q += " ORDER BY r.created_at DESC LIMIT ? OFFSET ?"
+	args = append(args, f.Limit, f.Offset)
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck
+	out := []*NotebookRun{}
+	for rows.Next() {
+		var run NotebookRun
+		var info string
+		var cancel int
+		if err := rows.Scan(&run.ID, &run.NotebookID, &run.UserID, &run.Version, &run.Status, &run.Source, &info, &cancel, &run.CreatedAt, &run.UpdatedAt, &run.NotebookName, &run.NotebookPath, &run.Username); err != nil {
+			return nil, err
+		}
+		run.Info = json.RawMessage(info)
+		run.CancelRequested = cancel != 0
+		out = append(out, &run)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) CreateNotebookRun(ctx context.Context, run *NotebookRun) error {

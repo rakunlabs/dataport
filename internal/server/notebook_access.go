@@ -16,7 +16,7 @@ import (
 // the store on every use, so every replica applies a change at once.
 
 const (
-	notebookAccessSetting = "notebook_access"
+	notebookAccessSetting = store.NotebookAccessSetting
 	docAccessSetting      = "doc_access"
 )
 
@@ -29,6 +29,10 @@ type FeatureAccess struct {
 	// Off, every user may use it.
 	Restricted bool     `json:"restricted"`
 	GroupIDs   []string `json:"group_ids"`
+	// AllowPrivate, for notebooks only, lets owners keep a notebook to
+	// themselves and share it one by one. Off, the default, every notebook
+	// is open to everyone who may use notebooks (see store.NotebooksShared).
+	AllowPrivate bool `json:"allow_private,omitempty"`
 }
 
 // NotebookAccess decides who may use notebooks at all, apart from the
@@ -80,6 +84,19 @@ func (a FeatureAccess) allows(u *store.User) bool {
 // save, share and run them, also through MCP and published endpoints.
 func (s *Server) notebooksAllowed(ctx context.Context, u *store.User) bool {
 	return s.notebookAccess(ctx).allows(u)
+}
+
+// notebooksShared reports whether every notebook is open to everyone who
+// may use notebooks; a store error reads as shared, the default.
+func (s *Server) notebooksShared(ctx context.Context) bool {
+	shared, err := s.store.NotebooksShared(ctx)
+	if err != nil {
+		slog.Error("read notebook sharing mode", "error", err)
+
+		return true
+	}
+
+	return shared
 }
 
 // docsBuildAllowed reports whether the user may build and refresh schema
@@ -180,6 +197,9 @@ func (s *Server) adminSetFeatureAccess(setting string) http.HandlerFunc {
 		}
 
 		in.GroupIDs = groups
+		if setting != notebookAccessSetting {
+			in.AllowPrivate = false
+		}
 
 		if err := s.saveFeatureAccess(r.Context(), setting, in); err != nil {
 			writeStoreError(w, err)

@@ -59,6 +59,10 @@ func (s *Server) setNotebookAccess(ctx context.Context, n *store.Notebook, acces
 		}
 		var err error
 		switch a.SubjectType {
+		case store.SubjectEveryone:
+			if a.SubjectID != "" {
+				err = errors.New("everyone takes no subject id")
+			}
 		case "user":
 			_, err = s.store.GetUser(ctx, a.SubjectID)
 		case "group":

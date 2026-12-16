@@ -38,20 +38,27 @@ export function importNotebook(value: unknown, connections: Pick<ConnectionView,
       const mappings: NotebookMapping[] = [];
       if (mode.map_type?.enabled) {
         const columns = mode.map_type.column || {}, destinations = mode.map_type.destination || {};
+        // A Saz source conversion reads the column first, a destination
+        // one shapes it for the target: one mapping holds both.
+        const types = ['string', 'number', 'date'];
         for (const name of new Set([...Object.keys(columns), ...Object.keys(destinations)])) {
-          if (columns[name]) throw new Error(`Cell ${cell.path}, column ${name}: Saz source scan conversions require manual migration; they cannot be combined into a destination mapping.`);
-          const dest = destinations[name];
-          if (dest.encoding?.enabled && !['ISO 8859-1', 'ISO-8859-1'].includes(dest.encoding.coding)) throw new Error(`Cell ${cell.path}, column ${name}: unsupported source encoding ${dest.encoding.coding}.`);
-          mappings.push({ source: name, target: name, type: dest.type || '', nullable: !!dest.nullable, template: dest.template?.enabled ? dest.template.value || '' : '', encoding: dest.encoding?.enabled ? 'ISO-8859-1' : '' });
+          const col = columns[name], dest = destinations[name];
+          if (col && col.type && !types.includes(col.type)) throw new Error(`Cell ${cell.path}, column ${name}: unsupported source type ${col.type}.`);
+          if (dest?.encoding?.enabled && !['ISO 8859-1', 'ISO-8859-1'].includes(dest.encoding.coding)) throw new Error(`Cell ${cell.path}, column ${name}: unsupported source encoding ${dest.encoding.coding}.`);
+          mappings.push({
+            source: name, target: name, source_type: col?.type || undefined, type: dest?.type || '',
+            nullable: dest ? !!dest.nullable : col ? !!col.nullable : true,
+            template: dest?.template?.enabled ? dest.template.value || '' : '', encoding: dest?.encoding?.enabled ? 'ISO-8859-1' : '',
+          });
         }
       }
       const table = String(mode.table || '').split('.');
       cell.transfer = {
         connection_id: connections.find((x) => x.name === mode.db_type)?.id || '', schema: table.slice(0, -1).join('.'), table: table.at(-1) || '',
         wipe: !!mode.wipe, batch: Math.max(1, Math.min(500, Number(mode.batch || 1))), keep_unmapped: true,
-        skip_error: mode.skip_error?.enabled ? mode.skip_error.message || '' : '', mappings,
+        // Saz skipped every insert error when no message was given.
+        skip_error: mode.skip_error?.enabled ? mode.skip_error.message || '' : '', skip_all: !!mode.skip_error?.enabled && !mode.skip_error.message, mappings,
       };
-      if (mode.skip_error?.enabled && !mode.skip_error.message) throw new Error(`Cell ${cell.path}: Saz's skip-all-errors mode needs an explicit error matcher before migration.`);
     }
     return cell;
   });

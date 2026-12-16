@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -104,6 +105,14 @@ func (s *Server) executeNotebook(ctx context.Context, user *store.User, n *store
 				return err
 			}
 			g, password := access.src, access.srcPassword
+			// The run history shows the cell running, on which connection
+			// and since when, before it finishes.
+			cr.Connection, cr.StartedAt = g.Connection.Name, time.Now().UnixMilli()
+			progress, done := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := s.store.UpdateNotebookRun(progress, run.ID, "running", notebookRunMetadata(notebookResult{ID: out.ID, Status: "running", Cells: append(slices.Clone(out.Cells), notebookCellResult{Path: cr.Path, Status: "running", Connection: cr.Connection, StartedAt: cr.StartedAt})})); err != nil {
+				slog.Error("save notebook progress", "error", err)
+			}
+			done()
 			d, err := engine.DriverFor(g.Connection)
 			if err != nil {
 				return err
@@ -165,6 +174,9 @@ func (s *Server) executeNotebook(ctx context.Context, user *store.User, n *store
 					return transferErr
 				}
 				result = &engine.ExecResult{Committed: true, Transactional: true, DurationMS: ms, Results: []*engine.ResultSet{{Kind: "exec", RowsAffected: rows, DurationMS: ms, Statement: "-- transferred rows; skipped: " + strconv.FormatInt(tr.Skipped, 10)}}}
+				if skipped := skippedRowsResult(tr); skipped != nil {
+					result.Results = append(result.Results, skipped)
+				}
 				return nil
 			}
 			if cell.Write {
@@ -217,6 +229,9 @@ func (s *Server) executeNotebook(ctx context.Context, user *store.User, n *store
 			return nil
 		}()
 		cr.DurationMS = time.Since(cellStart).Milliseconds()
+		if result != nil {
+			cr.Rows = result.TotalRows()
+		}
 		if cell.Output {
 			cr.Result = result
 		}
@@ -262,6 +277,34 @@ func (s *Server) executeNotebook(ctx context.Context, user *store.User, n *store
 	return out
 }
 
+// skippedRowsResult shows the rows a transfer skipped, first the error of
+// each, then the values it tried to insert.
+func skippedRowsResult(tr *engine.QueryTransferResult) *engine.ResultSet {
+	if tr == nil || len(tr.SkippedRows) == 0 {
+		return nil
+	}
+	width := 0
+	for _, r := range tr.SkippedRows {
+		width = max(width, len(r.Values))
+	}
+	columns := []engine.Column{{Name: "error", Type: "text"}}
+	for i := range width {
+		columns = append(columns, engine.Column{Name: "value_" + strconv.Itoa(i+1)})
+	}
+	rows := make([][]any, 0, len(tr.SkippedRows))
+	for _, r := range tr.SkippedRows {
+		row := make([]any, 1+width)
+		row[0] = r.Error
+		copy(row[1:], r.Values)
+		rows = append(rows, row)
+	}
+	statement := "-- skipped rows"
+	if tr.Skipped > int64(len(rows)) {
+		statement += "; the first " + strconv.Itoa(len(rows)) + " of " + strconv.FormatInt(tr.Skipped, 10)
+	}
+	return &engine.ResultSet{Kind: "rows", Statement: statement, Columns: columns, Rows: rows, Truncated: tr.Skipped > int64(len(rows))}
+}
+
 func notebookRunMetadata(out notebookResult) notebookResult {
 	meta := out
 	if meta.Error != "" {
@@ -273,7 +316,7 @@ func notebookRunMetadata(out notebookResult) notebookResult {
 		if c.Error != "" {
 			msg = "cell failed; inspect the foreground response or query log"
 		}
-		meta.Cells[i] = notebookCellResult{Path: c.Path, Status: c.Status, Error: msg, DurationMS: c.DurationMS}
+		meta.Cells[i] = notebookCellResult{Path: c.Path, Status: c.Status, Error: msg, DurationMS: c.DurationMS, Connection: c.Connection, StartedAt: c.StartedAt, Rows: c.Rows}
 	}
 	return meta
 }

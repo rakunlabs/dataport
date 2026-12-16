@@ -704,7 +704,19 @@ retrying a run.
 
 ### Sharing and publishing
 
-The owner or an administrator can share with users/groups:
+Notebooks are shared work. By default every user who may use notebooks
+sees every notebook and can view, run and edit it; the notebook list shows
+each one's owner. An administrator can change this under *Server settings →
+Who may use notebooks → Notebook visibility*:
+
+- **Shared** (default): no one keeps a notebook to themselves; there is no
+  Sharing tab.
+- **Private**: owners share notebooks one by one. A new notebook still
+  starts shared with everyone to edit; its owner narrows that under
+  **Sharing**.
+
+With private notebooks, the owner or an administrator can share with
+everyone, users or groups:
 
 - **View**: read the notebook;
 - **View and run**: also execute it;
@@ -729,8 +741,8 @@ browser session cookies alone do not work. Create a token under **Settings →
 MCP access**. The token's owner needs notebook execution permission and all
 the database grants. A single-connection token cannot run a plan using
 another connection. Tokens are rechecked on each request and between cells.
-GET runs are read-only. POST may execute non-production writes only with a
-write-capable token and writable grants. **Production writes are refused by
+GET and QUERY runs are read-only. POST may execute non-production writes
+only with a write-capable token and writable grants. **Production writes are refused by
 published endpoints**, since no interactive confirmation is available.
 
 ```sh
@@ -742,11 +754,19 @@ curl -X POST 'https://dataport.example.com/api/v1/run/customer-report' \
 # Run one published cell and its dependencies:
 curl 'https://dataport.example.com/api/v1/run/customer-report/customers?status=active' \
   -H 'Authorization: Bearer dpt_…'
+
+# QUERY: input in the body like POST, read-only like GET:
+curl -X QUERY 'https://dataport.example.com/api/v1/run/customer-report' \
+  -H 'Authorization: Bearer dpt_…' \
+  -H 'Content-Type: application/json' \
+  --data '{"ids":[1,2,3]}'
 ```
 
 These paths are relative to the configured server base path. GET input uses
-query parameters; non-string parameters use JSON syntax. POST input is the
-JSON object itself, not a wrapper containing `data`. Responses contain a run
+query parameters; non-string parameters use JSON syntax. POST and QUERY
+input is the JSON object itself, not a wrapper containing `data`. QUERY
+suits long inputs that do not fit in a URL; a plan with write cells is
+refused under QUERY as under GET. Responses contain a run
 ID, status, duration, and per-cell typed engine results for cells with output
 enabled. A failed run returns its partial results with HTTP 422; an
 unconfirmed workspace production write uses HTTP 409.
@@ -804,23 +824,32 @@ Choose the target, schema, table and batch size (1–500, further limited by
 driver parameter limits). Optional **Empty target first** uses `DELETE`
 inside the target transaction.
 
-Mappings select/rename columns, preserve values or convert to
-string/number/date, enforce nullable handling, decode ISO-8859-1 bytes, and
+Mappings select/rename columns, read the source value as string/number/date
+(**Read as**, applied before the value template, so a date template can use
+`{{ .Year }}`), preserve values or convert to string/number/date, enforce nullable handling, decode ISO-8859-1 bytes, and
 apply a value template. Value templates use the same mugo functions as SQL
 templates, with the source value at `.`, for example `{{ . | trim | upper }}`;
 they print the value directly, but cannot loop or call templates. No mappings
 keeps all columns.
 The source account may be read-only; the target needs a writable grant.
-The target must support transactions, must not be production, and must use
-a distinct connection. A target failure rolls back that cell's target
+The target must support transactions and must not be production. It may be
+the source connection itself, when its pool holds at least two connections;
+SQLite and DuckDB cannot read and write one file at once, so use
+`INSERT … SELECT` in a write cell there. A target failure rolls back that cell's target
 transaction, including its optional DELETE. It does not roll back earlier
 notebook cells.
 
-**Skip insert errors containing** is optional and supported on PostgreSQL,
-MySQL and SQLite targets. A matching failed batch is rolled back to a
+**Skip failed rows** is optional and supported on PostgreSQL, MySQL, MariaDB
+and SQLite targets. Either list error texts (a row is skipped when its
+insert error contains one of them) or skip **on any row error**; errors of
+the session, such as a missing table, a lost connection or a missing
+permission, still stop the transfer. A failed batch is rolled back to a
 savepoint and retried row by row, so valid neighbours are retained. An
-unmatched error or any savepoint-control failure aborts the transfer. The
-result reports inserted and skipped rows. Production transfers remain in
+unmatched error or any savepoint-control failure aborts the transfer.
+**Stop after skipped rows** rolls everything back once more rows than that
+were skipped, which usually means a wrong mapping. The result reports
+inserted and skipped rows, and lists the first 100 skipped rows with their
+error and values. Production transfers remain in
 the existing connection transfer tool, rather than accepting a blanket
 notebook approval.
 
@@ -835,10 +864,10 @@ dataport connections where possible; review every connection before saving.
 
 Cell order, paths, descriptions, enabled/output/template flags,
 dependencies, limits and compatible transfer configuration are carried over.
-Saz source-scan conversions (`map_type.column`) are refused with an explicit
-manual-migration error rather than being collapsed into a different destination
-conversion. Unknown encodings and the old skip-all-errors mode are also
-refused, never silently substituted. Saz templates printed values straight
+Saz source-scan conversions (`map_type.column`) become the mapping's **Read
+as** type, combined with its destination conversion in one mapping; Saz's
+skip-error without a message becomes **on any row error**. Unknown types and
+encodings are refused, never silently substituted. Saz templates printed values straight
 into the SQL text (`'{{ .data.status }}'`); dataport refuses that, so rewrite
 each value as a bound parameter without quotes, for example
 `{{ .data.status | param }}`. The supported mugo functions keep working inside

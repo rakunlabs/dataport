@@ -118,11 +118,11 @@ func (s *Server) toMCPNotebook(ctx context.Context, caller *mcpCaller, n *store.
 		if t := c.Transfer; t != nil {
 			mc.Transfer = &mcpTransfer{
 				Connection: name(t.ConnectionID), Schema: t.Schema, Table: t.Table, Wipe: t.Wipe, Batch: t.Batch,
-				SkipError: t.SkipError, KeepUnmapped: t.KeepUnmapped,
+				SkipError: t.SkipError, SkipErrors: t.SkipErrors, SkipAll: t.SkipAll, MaxSkipped: t.MaxSkipped, KeepUnmapped: t.KeepUnmapped,
 			}
 
 			for _, m := range t.Mappings {
-				mc.Transfer.Mappings = append(mc.Transfer.Mappings, mcpMapping(m))
+				mc.Transfer.Mappings = append(mc.Transfer.Mappings, mcpMapping{Source: m.Source, Target: m.Target, SourceType: m.SourceType, Type: m.Type, Nullable: m.Nullable, Template: m.Template, Encoding: m.Encoding})
 			}
 		}
 
@@ -212,7 +212,7 @@ func (s *Server) fromMCPDocument(ctx context.Context, caller *mcpCaller, existin
 		if t := mc.Transfer; t != nil {
 			c.Write = true
 			c.Transfer = &notebook.Transfer{
-				Schema: t.Schema, Table: t.Table, Wipe: t.Wipe, Batch: t.Batch, SkipError: t.SkipError,
+				Schema: t.Schema, Table: t.Table, Wipe: t.Wipe, Batch: t.Batch, SkipError: t.SkipError, SkipErrors: t.SkipErrors, SkipAll: t.SkipAll, MaxSkipped: t.MaxSkipped,
 				KeepUnmapped: t.KeepUnmapped, Mappings: []notebook.Mapping{},
 			}
 
@@ -225,7 +225,7 @@ func (s *Server) fromMCPDocument(ctx context.Context, caller *mcpCaller, existin
 			}
 
 			for _, m := range t.Mappings {
-				c.Transfer.Mappings = append(c.Transfer.Mappings, notebook.Mapping(m))
+				c.Transfer.Mappings = append(c.Transfer.Mappings, notebook.Mapping{Source: m.Source, Target: m.Target, SourceType: m.SourceType, Type: m.Type, Nullable: m.Nullable, Template: m.Template, Encoding: m.Encoding})
 			}
 		}
 
@@ -270,23 +270,25 @@ func (s *Server) resolveShares(ctx context.Context, shares []mcpShare) ([]store.
 		a := store.NotebookAccess{Permission: sh.Permission}
 
 		switch {
-		case sh.User != "" && sh.Group == "":
+		case sh.Everyone && sh.User == "" && sh.Group == "":
+			a.SubjectType = store.SubjectEveryone
+		case sh.User != "" && sh.Group == "" && !sh.Everyone:
 			for _, u := range users {
 				if strings.EqualFold(u.Username, sh.User) && !u.Disabled {
 					a.SubjectType, a.SubjectID = store.SubjectUser, u.ID
 				}
 			}
-		case sh.Group != "" && sh.User == "":
+		case sh.Group != "" && sh.User == "" && !sh.Everyone:
 			for _, g := range groups {
 				if strings.EqualFold(g.Name, sh.Group) {
 					a.SubjectType, a.SubjectID = store.SubjectGroup, g.ID
 				}
 			}
 		default:
-			return nil, errors.New("each share names exactly one user or group")
+			return nil, errors.New("each share names exactly one user or group, or everyone")
 		}
 
-		if a.SubjectID == "" {
+		if a.SubjectID == "" && a.SubjectType != store.SubjectEveryone {
 			return nil, fmt.Errorf("unknown user or group %q", sh.User+sh.Group)
 		}
 
@@ -308,6 +310,8 @@ func (s *Server) notebookShares(ctx context.Context, n *store.Notebook) ([]mcpSh
 		sh := mcpShare{Permission: a.Permission}
 
 		switch a.SubjectType {
+		case store.SubjectEveryone:
+			sh.Everyone = true
 		case store.SubjectUser:
 			if u, err := s.store.GetUser(ctx, a.SubjectID); err == nil {
 				sh.User = u.Username
@@ -318,7 +322,7 @@ func (s *Server) notebookShares(ctx context.Context, n *store.Notebook) ([]mcpSh
 			}
 		}
 
-		if sh.User != "" || sh.Group != "" {
+		if sh.User != "" || sh.Group != "" || sh.Everyone {
 			out = append(out, sh)
 		}
 	}

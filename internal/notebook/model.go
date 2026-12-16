@@ -52,23 +52,66 @@ type Cell struct {
 }
 
 type Transfer struct {
-	KeepUnmapped bool      `json:"keep_unmapped"`
-	ConnectionID string    `json:"connection_id"`
-	Schema       string    `json:"schema"`
-	Table        string    `json:"table"`
-	Wipe         bool      `json:"wipe"`
-	Batch        int       `json:"batch"`
-	SkipError    string    `json:"skip_error"`
-	Mappings     []Mapping `json:"mappings"`
+	KeepUnmapped bool   `json:"keep_unmapped"`
+	ConnectionID string `json:"connection_id"`
+	Schema       string `json:"schema"`
+	Table        string `json:"table"`
+	Wipe         bool   `json:"wipe"`
+	Batch        int    `json:"batch"`
+	// SkipError skips a row whose insert error contains it; SkipErrors
+	// adds more such texts, and SkipAll skips a row on any insert error.
+	// MaxSkipped stops the transfer once more rows were skipped; 0 means
+	// no limit.
+	SkipError  string    `json:"skip_error"`
+	SkipErrors []string  `json:"skip_errors,omitempty"`
+	SkipAll    bool      `json:"skip_all,omitempty"`
+	MaxSkipped int       `json:"max_skipped,omitempty"`
+	Mappings   []Mapping `json:"mappings"`
+}
+
+// Skips reports whether the transfer skips failing rows at all.
+func (t Transfer) Skips() bool {
+	return t.SkipAll || len(t.Matchers()) > 0
+}
+
+// Matchers lists the error texts that skip a row.
+func (t Transfer) Matchers() []string {
+	var out []string
+	for _, m := range append([]string{t.SkipError}, t.SkipErrors...) {
+		if m = strings.TrimSpace(m); m != "" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// SkipsError reports whether an insert error skips its row.
+func (t Transfer) SkipsError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if t.SkipAll {
+		return true
+	}
+	msg := err.Error()
+	for _, m := range t.Matchers() {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	return false
 }
 
 type Mapping struct {
-	Source   string `json:"source"`
-	Target   string `json:"target"`
-	Type     string `json:"type"`
-	Nullable bool   `json:"nullable"`
-	Template string `json:"template"`
-	Encoding string `json:"encoding"`
+	Source string `json:"source"`
+	Target string `json:"target"`
+	// SourceType reads the source value as string, number or date before
+	// any template or encoding, as saz's column conversions did.
+	SourceType string `json:"source_type,omitempty"`
+	Type       string `json:"type"`
+	Nullable   bool   `json:"nullable"`
+	Template   string `json:"template"`
+	Encoding   string `json:"encoding"`
 }
 
 type Parameter struct {
@@ -91,6 +134,14 @@ func (d Document) Validate() error {
 			if !c.Write || tr.ConnectionID == "" || strings.TrimSpace(tr.Table) == "" || len(tr.Table) > 256 || tr.Batch < 1 || tr.Batch > 500 || len(tr.Mappings) > 500 {
 				return fmt.Errorf("invalid transfer settings in %s", c.Path)
 			}
+			if len(tr.SkipErrors) > 20 || tr.MaxSkipped < 0 {
+				return fmt.Errorf("invalid skip settings in %s: at most 20 error texts", c.Path)
+			}
+			for _, m := range append([]string{tr.SkipError}, tr.SkipErrors...) {
+				if len(m) > 500 {
+					return fmt.Errorf("skip error text in %s is too long", c.Path)
+				}
+			}
 			seen := map[string]bool{}
 			for _, m := range tr.Mappings {
 				if m.Source == "" || m.Target == "" || seen[m.Target] {
@@ -101,6 +152,11 @@ func (d Document) Validate() error {
 				case "", "string", "number", "date":
 				default:
 					return errors.New("unsupported transfer mapping type")
+				}
+				switch m.SourceType {
+				case "", "string", "number", "date":
+				default:
+					return errors.New("unsupported transfer source type")
 				}
 				if m.Encoding != "" && m.Encoding != "ISO-8859-1" {
 					return errors.New("unsupported mapping encoding")

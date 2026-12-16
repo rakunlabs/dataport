@@ -17,19 +17,20 @@
   interface Access {
     restricted: boolean;
     group_ids: string[];
+    allow_private?: boolean;
   }
 
   let saved = $state<Access | null>(null);
-  let form = $state<Access>({ restricted: false, group_ids: [] });
+  let form = $state<Access>({ restricted: false, group_ids: [], allow_private: false });
   let error = $state('');
   let saving = $state(false);
 
-  const norm = (a: Access) => JSON.stringify({ restricted: a.restricted, group_ids: [...a.group_ids].sort() });
+  const norm = (a: Access) => JSON.stringify({ restricted: a.restricted, group_ids: [...a.group_ids].sort(), allow_private: !!a.allow_private });
   const dirty = $derived(!!saved && norm(form) !== norm(saved));
 
   function apply(v: Access) {
-    saved = { restricted: v.restricted, group_ids: [...v.group_ids] };
-    form = { restricted: v.restricted, group_ids: [...v.group_ids] };
+    saved = { restricted: v.restricted, group_ids: [...v.group_ids], allow_private: !!v.allow_private };
+    form = { restricted: v.restricted, group_ids: [...v.group_ids], allow_private: !!v.allow_private };
   }
 
   void Promise.all([api.get<Access>(path).then(apply), loadGroups()]).catch((e) => toast(errorMessage(e), 'error'));
@@ -89,6 +90,20 @@
     <p class="hint">
       {form.group_ids.length ? t(`${k}.restrictedHint`) : t(`${k}.adminsOnly`)}
     </p>
+  {/if}
+
+  {#if feature === 'notebooks'}
+    <div class="space-y-1.5 pt-2">
+      <h3 class="text-sm font-medium">{t('admin.notebookAccess.visibility')}</h3>
+      <label class="flex items-start gap-2 text-sm">
+        <input class="mt-0.5" type="radio" name="notebook-visibility" checked={!form.allow_private} onchange={() => (form.allow_private = false)} disabled={!saved || saving} />
+        <span>{t('admin.notebookAccess.shared')}<span class="hint block">{t('admin.notebookAccess.sharedHint')}</span></span>
+      </label>
+      <label class="flex items-start gap-2 text-sm">
+        <input class="mt-0.5" type="radio" name="notebook-visibility" checked={!!form.allow_private} onchange={() => (form.allow_private = true)} disabled={!saved || saving} />
+        <span>{t('admin.notebookAccess.private')}<span class="hint block">{t('admin.notebookAccess.privateHint')}</span></span>
+      </label>
+    </div>
   {/if}
 
   {#if error}<p role="alert" class="text-xs text-danger">{error}</p>{/if}

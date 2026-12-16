@@ -23,7 +23,27 @@ func TestNotebookStore(t *testing.T) {
 			if err := st.SaveNotebook(ctx, n); err != nil {
 				t.Fatal(err)
 			}
+			// By default every notebook is open to everyone to edit.
+			if open, err := st.GetNotebook(ctx, bob, n.ID, false); err != nil || open.Permission != "edit" {
+				t.Fatalf("%+v %v", open, err)
+			}
+			if list, err := st.ListNotebooks(ctx, bob); err != nil || len(list) != 1 || list[0].OwnerName != "note-alice" {
+				t.Fatalf("%+v %v", list, err)
+			}
+			// An admin may let owners keep notebooks private instead.
+			if err := st.SetSetting(ctx, NotebookAccessSetting, `{"allow_private":true}`); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := st.GetNotebook(ctx, bob, n.ID, false); !errors.Is(err, ErrNotFound) {
+				t.Fatal(err)
+			}
+			if err := st.SetNotebookAccess(ctx, n.ID, []NotebookAccess{{SubjectType: SubjectEveryone, Permission: "view"}}); err != nil {
+				t.Fatal(err)
+			}
+			if open, err := st.GetNotebook(ctx, bob, n.ID, false); err != nil || open.Permission != "view" {
+				t.Fatalf("shared with everyone: %+v %v", open, err)
+			}
+			if err := st.SetNotebookAccess(ctx, n.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := st.PublishNotebook(ctx, n.ID, n.Version, true); err != nil {

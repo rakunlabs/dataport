@@ -17,15 +17,21 @@ test('Saz wrapper, connection names, destination mappings and unmapped columns',
   const cell = importNotebook({ data: raw }, connections).document.cells[0];
   assert.equal(cell.connection_id, 'source'); assert.equal(cell.transfer.connection_id, 'target');
   assert.equal(cell.transfer.keep_unmapped, true); assert.equal(cell.transfer.schema, 'public'); assert.equal(cell.transfer.table, 'target');
-  assert.deepEqual(cell.transfer.mappings[0], { source: 'id', target: 'id', type: 'string', nullable: true, template: '', encoding: '' });
+  assert.deepEqual(cell.transfer.mappings[0], { source: 'id', target: 'id', source_type: undefined, type: 'string', nullable: true, template: '', encoding: '' });
 });
-test('never silently collapse source-scan and destination stages', () => {
-  for (const destination of [{}, { id: { type: 'string' } }]) {
-    assert.throws(() => importNotebook(saz(transfer({ enabled: true, column: { id: { type: 'number' } }, destination })), connections), /source scan conversions require manual migration/);
-  }
+test('source scan and destination conversions combine into one mapping', () => {
+  const cell = importNotebook(saz(transfer({ enabled: true, column: { id: { type: 'number', nullable: false }, born: { type: 'date', nullable: true } }, destination: { id: { type: 'string', nullable: true, template: { enabled: true, value: '{{ . }}' } } } })), connections).document.cells[0];
+  const byName = Object.fromEntries(cell.transfer.mappings.map((m) => [m.source, m]));
+  assert.equal(byName.id.source_type, 'number'); assert.equal(byName.id.type, 'string'); assert.equal(byName.id.template, '{{ . }}'); assert.equal(byName.id.nullable, true);
+  assert.equal(byName.born.source_type, 'date'); assert.equal(byName.born.type, ''); assert.equal(byName.born.nullable, true);
+  assert.throws(() => importNotebook(saz(transfer({ enabled: true, column: { id: { type: 'uuid' } } })), connections), /unsupported source type/);
 });
-test('unsupported encoding and skip-all-errors are rejected, not changed', () => {
+test('unsupported encoding is rejected; skip without a message skips every row error', () => {
   assert.throws(() => importNotebook(saz(transfer({ enabled: true, destination: { id: { encoding: { enabled: true, coding: 'UTF-16' } } } })), connections), /unsupported source encoding/);
   const raw = saz(transfer({ enabled: false })); raw.content.cells[0].mode.skip_error = { enabled: true, message: '' };
-  assert.throws(() => importNotebook(raw, connections), /skip-all-errors/);
+  const tr = importNotebook(raw, connections).document.cells[0].transfer;
+  assert.equal(tr.skip_all, true); assert.equal(tr.skip_error, '');
+  raw.content.cells[0].mode.skip_error = { enabled: true, message: 'duplicate key' };
+  const matched = importNotebook(raw, connections).document.cells[0].transfer;
+  assert.equal(matched.skip_all, false); assert.equal(matched.skip_error, 'duplicate key');
 });

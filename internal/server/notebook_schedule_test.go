@@ -46,6 +46,8 @@ func TestNotebookSchedules(t *testing.T) {
 	}
 	var n store.Notebook
 	_ = json.Unmarshal(w.Body.Bytes(), &n)
+	privateNotebooks(t, env)
+	unshare(t, env, n.ID)
 
 	// Invalid cron and notebooks the user cannot run are refused.
 	if w := scheduleHTTP(t, env, env.alice, "POST", "", notebookScheduleRequest{NotebookID: n.ID, Name: "x", CronSpec: "@every 1s", Enabled: true}, env.srv.saveNotebookSchedule); w.Code != http.StatusBadRequest {

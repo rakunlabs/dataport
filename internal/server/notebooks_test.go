@@ -23,6 +23,25 @@ func notebookHTTP(t *testing.T, env *mcpEnv, user *store.User, method, path stri
 	w := httptest.NewRecorder()
 	return callNotebookRoute(env.srv, w, r, path)
 }
+
+// privateNotebooks lets owners keep notebooks to themselves, as before
+// notebooks were shared with everyone by default.
+func privateNotebooks(t *testing.T, env *mcpEnv) {
+	t.Helper()
+	if err := env.st.SetSetting(context.Background(), notebookAccessSetting, `{"allow_private":true}`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// unshare takes a notebook's sharing list away, which a new one starts
+// with as shared with everyone.
+func unshare(t *testing.T, env *mcpEnv, id string) {
+	t.Helper()
+	if err := env.st.SetNotebookAccess(context.Background(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func callNotebookRoute(s *Server, w *httptest.ResponseRecorder, r *http.Request, path string) *httptest.ResponseRecorder {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) > 1 {
@@ -69,6 +88,8 @@ func TestNotebookExecutionAndPublishing(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &n); err != nil {
 		t.Fatal(err)
 	}
+	privateNotebooks(t, env)
+	unshare(t, env, n.ID)
 	w = notebookHTTP(t, env, env.alice, "POST", "/notebooks/"+n.ID+"/run", notebookRunRequest{Version: n.Version, Data: map[string]any{"id": 1.0}})
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
@@ -563,5 +584,144 @@ func TestNotebookEditorCannotAddWritesWhereReadOnly(t *testing.T) {
 	seed.SQL = "SELECT id FROM customers"
 	if err := save(seed, tmpl); err == nil {
 		t.Fatal("a read-only editor changed the input of a template write cell")
+	}
+}
+
+// Notebooks are shared work: a new one opens to every notebook user to
+// edit, while running still needs the runner's own database access.
+func TestNotebooksSharedByDefault(t *testing.T) {
+	env := newMCPEnv(t, "")
+	ctx := context.Background()
+	shop := mustConnection(t, env.st, env.alice, "shop").ID
+	doc := notebook.Document{Cells: []notebook.Cell{{ID: "a", Path: "a", ConnectionID: shop, SQL: "SELECT 1", Enabled: true}}}
+	w := notebookHTTP(t, env, env.alice, "POST", "/notebooks", saveNotebookRequest{Name: "Team", Path: "team", Document: doc})
+	if w.Code != http.StatusCreated {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var n store.Notebook
+	_ = json.Unmarshal(w.Body.Bytes(), &n)
+
+	got, err := env.st.GetNotebook(ctx, env.bob, n.ID, false)
+	if err != nil || got.Permission != "edit" {
+		t.Fatalf("bob cannot edit a shared notebook: %+v %v", got, err)
+	}
+	// Sharing still grants no database: bob has no grant on shop.
+	if _, err := env.st.GetGrant(ctx, env.bob, shop); err == nil {
+		t.Skip("bob has a grant on shop in this environment")
+	}
+	if w := notebookHTTP(t, env, env.bob, "POST", "/notebooks/"+n.ID+"/run", notebookRunRequest{Version: n.Version}); w.Code != http.StatusForbidden {
+		t.Fatal(w.Code, w.Body.String())
+	}
+
+	// With private notebooks allowed the new one keeps its everyone share
+	// until its owner narrows it.
+	privateNotebooks(t, env)
+	if got, err := env.st.GetNotebook(ctx, env.bob, n.ID, false); err != nil || got.Permission != "edit" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	unshare(t, env, n.ID)
+	if _, err := env.st.GetNotebook(ctx, env.bob, n.ID, false); err == nil {
+		t.Fatal("bob still sees a private notebook")
+	}
+	// Everyone is a valid share, without a subject id.
+	if err := env.srv.setNotebookAccess(ctx, &n, []store.NotebookAccess{{SubjectType: store.SubjectEveryone, Permission: "run"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.srv.setNotebookAccess(ctx, &n, []store.NotebookAccess{{SubjectType: store.SubjectEveryone, SubjectID: "x", Permission: "run"}}); err == nil {
+		t.Fatal("everyone with a subject id accepted")
+	}
+}
+
+// The list of every run shows who ran which notebook, on which connection
+// each cell ran and how many rows it read; while notebooks are shared work
+// everyone sees everyone's runs, with private notebooks only their own.
+func TestAllNotebookRuns(t *testing.T) {
+	env := newMCPEnv(t, "")
+	shop := mustConnection(t, env.st, env.alice, "shop").ID
+	doc := notebook.Document{Cells: []notebook.Cell{{ID: "a", Path: "list", ConnectionID: shop, SQL: "SELECT id FROM customers", Enabled: true}}}
+	w := notebookHTTP(t, env, env.alice, "POST", "/notebooks", saveNotebookRequest{Name: "Team", Path: "team", Document: doc})
+	if w.Code != http.StatusCreated {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var n store.Notebook
+	_ = json.Unmarshal(w.Body.Bytes(), &n)
+	if w := notebookHTTP(t, env, env.alice, "POST", "/notebooks/"+n.ID+"/run", notebookRunRequest{Version: n.Version}); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+
+	list := func(u *store.User, query string) []store.NotebookRun {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/notebook-runs"+query, nil)
+		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, u))
+		w := httptest.NewRecorder()
+		env.srv.allNotebookRuns(w, r)
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		var out []store.NotebookRun
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out
+	}
+	runs := list(env.bob, "")
+	if len(runs) != 1 || runs[0].Username != env.alice.Username || runs[0].NotebookName != "Team" || runs[0].Status != "completed" {
+		t.Fatalf("%+v", runs)
+	}
+	var info notebookResult
+	_ = json.Unmarshal(runs[0].Info, &info)
+	if len(info.Cells) != 1 || info.Cells[0].Connection != "shop" || info.Cells[0].Rows != 2 || info.Cells[0].StartedAt == 0 {
+		t.Fatalf("%s", runs[0].Info)
+	}
+	if strings.Contains(string(runs[0].Info), "SELECT") || strings.Contains(string(runs[0].Info), "Ada") {
+		t.Fatalf("run history leaks SQL or rows: %s", runs[0].Info)
+	}
+	if len(list(env.bob, "?mine=1")) != 0 || len(list(env.alice, "?status=failed")) != 0 || len(list(env.alice, "?q=tea")) != 1 {
+		t.Fatal("filters ignored")
+	}
+
+	privateNotebooks(t, env)
+	if len(list(env.bob, "")) != 0 {
+		t.Fatal("bob sees alice's runs with private notebooks")
+	}
+}
+
+// QUERY sends its input in the body like POST and is read-only like GET.
+func TestNotebookEndpointQueryMethod(t *testing.T) {
+	env := newMCPEnv(t, "")
+	ctx := context.Background()
+	shop := mustConnection(t, env.st, env.alice, "shop").ID
+	n := &store.Notebook{OwnerID: env.alice.ID, Name: "Q", Path: "q", Document: notebook.Document{
+		Cells: []notebook.Cell{
+			{ID: "a", Path: "read", ConnectionID: shop, SQL: "SELECT name FROM customers WHERE id = {{ param .data.id }}", Template: true, Enabled: true, Output: true},
+			{ID: "b", Path: "write", ConnectionID: shop, SQL: "UPDATE customers SET name = name WHERE id = 1", Write: true, Enabled: true},
+		},
+		Parameters: []notebook.Parameter{{Name: "id", Type: "number", Required: true}},
+	}}
+	if err := env.st.SaveNotebook(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.PublishNotebook(ctx, n.ID, n.Version, true); err != nil {
+		t.Fatal(err)
+	}
+	raw, hash, _ := auth.NewAccessToken()
+	if err := env.st.CreateAccessToken(ctx, &store.AccessToken{UserID: env.alice.ID, Name: "q", TokenHash: hash}); err != nil {
+		t.Fatal(err)
+	}
+	call := func(path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("QUERY", path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+raw)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		env.srv.mux.ServeHTTP(w, r)
+		return w
+	}
+	w := call("/api/v1/run/q/read", `{"id": 1}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Ada") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := call("/api/v1/run/q", `{"id": 1}`); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "may only read") {
+		t.Fatal("QUERY ran a write cell:", w.Code, w.Body.String())
+	}
+	if w := call("/api/v1/run/q/read", `not json`); w.Code != http.StatusBadRequest {
+		t.Fatal(w.Code, w.Body.String())
 	}
 }

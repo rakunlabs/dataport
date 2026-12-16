@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,5 +121,89 @@ func TestTransferMappings(t *testing.T) {
 	got, err = transferMappings(notebook.Transfer{}, columns)
 	if err != nil || len(got) != 3 {
 		t.Fatalf("%v %v", got, err)
+	}
+}
+
+// A transfer skips rows by several error
+// texts or by any row error, reports the rows it skipped and stops past
+// a limit; a source type reads values before the template.
+func TestQueryTransferSkipsAndSameConnection(t *testing.T) {
+	root := t.TempDir()
+	for file, seed := range map[string]string{
+		"src.db": `CREATE TABLE src (id INTEGER, name TEXT, born TEXT);
+INSERT INTO src VALUES (1,'ada','10.12.1815'), (2,NULL,'1856-07-10'), (3,'grace','1906-12-09'), (4,'linus','1969-12-28');`,
+		"dst.db": `CREATE TABLE dst (id INTEGER PRIMARY KEY, name TEXT NOT NULL CHECK (name <> 'grace'), born TEXT);
+INSERT INTO dst VALUES (4,'old','');`,
+	} {
+		db, err := sql.Open("sqlite", filepath.Join(root, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(seed); err != nil {
+			t.Fatal(err)
+		}
+		db.Close() //nolint:errcheck
+	}
+	if err := ConfigureFiles(root); err != nil {
+		t.Fatal(err)
+	}
+	defer ConfigureFiles("") //nolint:errcheck
+	m := NewManager(store.Limits{MaxOpen: 2}, time.Minute)
+	defer m.Close()
+	c := &store.Connection{ID: "src", DBType: "sqlite", Database: "src.db"}
+	d := &store.Connection{ID: "dst", DBType: "sqlite", Database: "dst.db"}
+	ctx := context.Background()
+	base := notebook.Transfer{ConnectionID: "dst", Table: "dst", Batch: 10, KeepUnmapped: true,
+		Mappings: []notebook.Mapping{{Source: "born", Target: "born", SourceType: "date", Template: `{{ .Year }}`}}}
+
+	// One text matches only the duplicate key: the NOT NULL row fails.
+	tr := base
+	tr.SkipErrors = []string{"UNIQUE constraint"}
+	if _, err := m.QueryTransfer(ctx, c, "", d, "", QueryTransferRequest{SQL: "SELECT id, name, born FROM src", Target: tr}); err == nil {
+		t.Fatal("an unmatched row error was skipped")
+	}
+
+	// Several texts skip the NOT NULL, CHECK and UNIQUE rows.
+	tr.SkipErrors = []string{"UNIQUE constraint", "NOT NULL constraint", "CHECK constraint"}
+	out, err := m.QueryTransfer(ctx, c, "", d, "", QueryTransferRequest{SQL: "SELECT id, name, born FROM src", Target: tr})
+	if err != nil || out.Inserted != 1 || out.Skipped != 3 || len(out.SkippedRows) != 3 {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if !strings.Contains(out.SkippedRows[0].Error, "constraint") || len(out.SkippedRows[0].Values) != 3 {
+		t.Fatalf("%+v", out.SkippedRows)
+	}
+	got, err := m.Execute(ctx, d, "", ExecRequest{SQL: "SELECT born FROM dst WHERE id = 1", ReadOnly: true, MaxRows: 1})
+	if err != nil || got.FirstError() != "" || got.Results[0].Rows[0][0] != "1815" {
+		t.Fatalf("source type: %+v %v", got, err)
+	}
+
+	// Skipping every row error, past a limit the transfer stops and
+	// changes nothing.
+	tr = base
+	tr.SkipAll, tr.MaxSkipped, tr.Wipe = true, 1, false
+	if _, err := m.QueryTransfer(ctx, c, "", d, "", QueryTransferRequest{SQL: "SELECT id, name, born FROM src", Target: tr}); err == nil || !strings.Contains(err.Error(), "more than 1") {
+		t.Fatal("limit ignored", err)
+	}
+	tr.MaxSkipped = 0
+	out, err = m.QueryTransfer(ctx, c, "", d, "", QueryTransferRequest{SQL: "SELECT id, name, born FROM src", Target: tr})
+	if err != nil || out.Inserted != 0 || out.Skipped != 4 {
+		t.Fatalf("skip all: %+v %v", out, err)
+	}
+
+	// A missing table is no row error, even when every row error is skipped.
+	tr.Table = "missing"
+	if _, err := m.QueryTransfer(ctx, c, "", d, "", QueryTransferRequest{SQL: "SELECT id, name, born FROM src", Target: tr}); err == nil {
+		t.Fatal("missing table skipped")
+	}
+
+	// Within one connection: a pool of one cannot read and write at once,
+	// and a file database cannot commit past its own reader.
+	single := NewManager(store.Limits{MaxOpen: 1}, time.Minute)
+	defer single.Close()
+	if _, err := single.QueryTransfer(ctx, c, "", c, "", QueryTransferRequest{SQL: "SELECT id, born FROM src", Target: base}); err == nil || !strings.Contains(err.Error(), "pool") {
+		t.Fatal(err)
+	}
+	if _, err := m.QueryTransfer(ctx, c, "", c, "", QueryTransferRequest{SQL: "SELECT id, born FROM src", Target: base}); err == nil || !strings.Contains(err.Error(), "INSERT") {
+		t.Fatal(err)
 	}
 }

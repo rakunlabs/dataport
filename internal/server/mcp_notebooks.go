@@ -34,21 +34,25 @@ type mcpNotebookSummary struct {
 }
 
 type mcpMapping struct {
-	Source   string `json:"source" jsonschema:"column of the source query"`
-	Target   string `json:"target" jsonschema:"column of the target table"`
-	Type     string `json:"type,omitempty" jsonschema:"convert to string, number or date; omit to keep the value"`
-	Nullable bool   `json:"nullable,omitempty" jsonschema:"allow NULL"`
-	Template string `json:"template,omitempty" jsonschema:"value template with mugo functions, the value at '.', for example {{ . | trim | upper }}"`
-	Encoding string `json:"encoding,omitempty" jsonschema:"ISO-8859-1 to decode bytes; omit for UTF-8"`
+	Source     string `json:"source" jsonschema:"column of the source query"`
+	Target     string `json:"target" jsonschema:"column of the target table"`
+	SourceType string `json:"source_type,omitempty" jsonschema:"read the source value as string, number or date first, before the template; omit to keep it"`
+	Type       string `json:"type,omitempty" jsonschema:"convert to string, number or date; omit to keep the value"`
+	Nullable   bool   `json:"nullable,omitempty" jsonschema:"allow NULL"`
+	Template   string `json:"template,omitempty" jsonschema:"value template with mugo functions, the value at '.', for example {{ . | trim | upper }}"`
+	Encoding   string `json:"encoding,omitempty" jsonschema:"ISO-8859-1 to decode bytes; omit for UTF-8"`
 }
 
 type mcpTransfer struct {
-	Connection   string       `json:"connection" jsonschema:"target connection name; writable, not production, and different from the source"`
+	Connection   string       `json:"connection" jsonschema:"target connection name; writable and not production; may be the source connection, except SQLite and DuckDB"`
 	Schema       string       `json:"schema,omitempty"`
 	Table        string       `json:"table" jsonschema:"existing target table"`
 	Wipe         bool         `json:"wipe,omitempty" jsonschema:"DELETE the target rows first, in the same transaction"`
 	Batch        int          `json:"batch,omitempty" jsonschema:"rows per insert, 1-500; default 100"`
-	SkipError    string       `json:"skip_error,omitempty" jsonschema:"skip rows whose insert error contains this text (PostgreSQL, MySQL, SQLite)"`
+	SkipError    string       `json:"skip_error,omitempty" jsonschema:"skip rows whose insert error contains this text (PostgreSQL, MySQL, MariaDB, SQLite)"`
+	SkipErrors   []string     `json:"skip_errors,omitempty" jsonschema:"more error texts that skip a row"`
+	SkipAll      bool         `json:"skip_all,omitempty" jsonschema:"skip a row on any insert error; errors of the session such as a missing table still stop"`
+	MaxSkipped   int          `json:"max_skipped,omitempty" jsonschema:"stop and roll back once more rows were skipped; 0 for no limit"`
 	KeepUnmapped bool         `json:"keep_unmapped,omitempty" jsonschema:"also copy source columns without a mapping, under their own name"`
 	Mappings     []mcpMapping `json:"mappings,omitempty" jsonschema:"omit to copy every source column under its own name"`
 }
@@ -78,7 +82,8 @@ type mcpParameter struct {
 }
 
 type mcpShare struct {
-	User       string `json:"user,omitempty" jsonschema:"username; give user or group"`
+	Everyone   bool   `json:"everyone,omitempty" jsonschema:"share with every user who may use notebooks; give no user or group then"`
+	User       string `json:"user,omitempty" jsonschema:"username; give user, group or everyone"`
 	Group      string `json:"group,omitempty" jsonschema:"group name"`
 	Permission string `json:"permission" jsonschema:"view, run (view and run) or edit (view, run and save)"`
 }
@@ -402,7 +407,7 @@ func (s *Server) registerNotebookWriteTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        mcpToolPrefix + "share_notebook",
 		Annotations: &mcp.ToolAnnotations{Title: "Share a notebook", IdempotentHint: true, OpenWorldHint: &closed},
-		Description: "Set who may view, run or edit a notebook you own, by username or group name. This replaces the whole list. " +
+		Description: "Set who may view, run or edit a notebook you own, by username, group name or everyone. This replaces the whole list; new notebooks start shared with everyone to edit. " +
 			"Sharing never grants database access: people need their own grants to run it.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in shareNotebookIn) (*mcp.CallToolResult, shareNotebookOut, error) {
 		_, n, err := s.mcpNotebook(ctx, req, in.Notebook, "owner")

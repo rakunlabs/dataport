@@ -158,6 +158,14 @@ func (s *Server) storeNotebook(ctx context.Context, user *store.User, existing *
 		}
 		return nil, err
 	}
+	// Notebooks are shared work: a new one is open to everyone who may use
+	// notebooks, to view, run and edit. The owner can narrow it under
+	// Sharing. Running still needs the runner's own database grants.
+	if existing == nil {
+		if err := s.store.SetNotebookAccess(ctx, n.ID, []store.NotebookAccess{{SubjectType: store.SubjectEveryone, Permission: "edit"}}); err != nil {
+			return nil, err
+		}
+	}
 	return n, nil
 }
 

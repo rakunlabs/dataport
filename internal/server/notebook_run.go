@@ -42,6 +42,56 @@ func (s *Server) ownNotebookRun(ctx context.Context, user *store.User, n *store.
 	return run, nil
 }
 
+// seesAllRuns reports whether the user sees everyone's notebook runs, not
+// only their own: admins, and everyone while notebooks are shared work.
+// Runs keep status, timings and cell names only, never SQL, input values
+// or rows.
+func (s *Server) seesAllRuns(ctx context.Context, user *store.User) bool {
+	return user.IsAdmin() || s.notebooksShared(ctx)
+}
+
+// allNotebookRuns lists notebook runs across notebooks, as saz's process
+// list did: what runs now, who started it, from where and how long it took.
+func (s *Server) allNotebookRuns(w http.ResponseWriter, r *http.Request) {
+	if err := s.expireNotebookRuns(r.Context()); err != nil {
+		slog.Warn("expire notebook runs", "error", err)
+	}
+	user := currentUser(r)
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 {
+		limit = 50
+	}
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	f := store.NotebookRunFilter{
+		NotebookID: q.Get("notebook"), Status: q.Get("status"), Source: q.Get("source"),
+		Search: strings.TrimSpace(q.Get("q")), Limit: min(200, limit), Offset: max(0, offset),
+	}
+	if len(f.Search) > 200 {
+		writeError(w, http.StatusBadRequest, "search is too long")
+		return
+	}
+	if q.Get("mine") != "" || !s.seesAllRuns(r.Context(), user) {
+		f.UserID = user.ID
+	}
+	list, err := s.store.ListAllNotebookRuns(r.Context(), f)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	// A run of a notebook the user may no longer open is left out.
+	out := make([]*store.NotebookRun, 0, len(list))
+	for _, run := range list {
+		if run.UserID != user.ID && !user.IsAdmin() {
+			if _, err := s.store.GetNotebook(r.Context(), user, run.NotebookID, false); err != nil {
+				continue
+			}
+		}
+		out = append(out, run)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 type notebookRunRequest struct {
 	Version    int            `json:"version"`
 	Cell       string         `json:"cell"`
@@ -65,6 +115,11 @@ type notebookCellResult struct {
 	// Confirmation: on a production connection, or with an UPDATE or
 	// DELETE without WHERE.
 	NeedsConfirmation bool `json:"needs_confirmation,omitempty"`
+	// Connection names the connection the cell ran on, StartedAt when it
+	// started (Unix ms) and Rows the rows it read or changed.
+	Connection string `json:"connection,omitempty"`
+	StartedAt  int64  `json:"started_at,omitempty"`
+	Rows       int64  `json:"rows,omitempty"`
 }
 
 type notebookResult struct {
@@ -97,9 +152,15 @@ func (s *Server) runNotebook(w http.ResponseWriter, r *http.Request) {
 	s.startNotebookRun(w, r, n, n.Document, n.Version, req, nil)
 }
 
+// methodQuery is the HTTP QUERY method: a request with a body that, like
+// GET, must not change anything.
+const methodQuery = "QUERY"
+
 // Published endpoints accept bearer tokens only, not ambient browser cookies.
-// GET is always read-only; POST preserves token and grant restrictions. Writes
-// to production are refused (there is no interactive confirmation here).
+// GET and QUERY are always read-only; POST preserves token and grant
+// restrictions. Writes to production are refused (there is no interactive
+// confirmation here). GET takes the input as query parameters, POST and
+// QUERY as a JSON object in the body.
 func (s *Server) publishedNotebook(w http.ResponseWriter, r *http.Request) {
 	caller, status, msg := s.mcpAuthenticate(r)
 	if caller == nil {
@@ -125,7 +186,7 @@ func (s *Server) publishedNotebook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := map[string]any{}
-	if r.Method == http.MethodPost {
+	if r.Method == http.MethodPost || r.Method == methodQuery {
 		if !readJSON(w, r, &data) {
 			return
 		}
@@ -160,7 +221,7 @@ func (s *Server) startNotebookRun(w http.ResponseWriter, r *http.Request, n *sto
 	if caller != nil {
 		// Published endpoints cannot ask anyone to confirm a production
 		// write, and GET never changes data.
-		policy = runPolicy{caller: caller, readOnly: caller.token.ReadOnly || r.Method == http.MethodGet, noProductionWrites: true, source: "endpoint"}
+		policy = runPolicy{caller: caller, readOnly: caller.token.ReadOnly || r.Method == http.MethodGet || r.Method == methodQuery, noProductionWrites: true, source: "endpoint"}
 	}
 
 	out, run, err := s.beginNotebookRun(r.Context(), currentUser(r), n, doc, version, req, policy)
@@ -426,7 +487,7 @@ func (s *Server) notebookRuns(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("expire notebook runs", "error", err)
 	}
 	userID := currentUser(r).ID
-	if currentUser(r).IsAdmin() {
+	if s.seesAllRuns(r.Context(), currentUser(r)) {
 		userID = ""
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -435,7 +496,7 @@ func (s *Server) notebookRuns(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("limit") == "" {
 		limit = 25
 	}
-	list, err := s.store.ListNotebookRuns(r.Context(), n.ID, userID, limit, max(0, offset))
+	list, err := s.store.ListAllNotebookRuns(r.Context(), store.NotebookRunFilter{NotebookID: n.ID, UserID: userID, Limit: limit, Offset: max(0, offset)})
 	if err != nil {
 		writeStoreError(w, err)
 		return

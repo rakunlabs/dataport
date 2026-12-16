@@ -110,6 +110,8 @@ func TestMCPNotebooks(t *testing.T) {
 	}
 
 	id := out["id"].(string)
+	privateNotebooks(t, env)
+	unshare(t, env, id)
 
 	if msg, _ := call(rw, "dataport_save_notebook", map[string]any{"name": "Dup", "path": "report", "cells": cells}); !strings.Contains(msg, "exists") {
 		t.Fatalf("duplicate path: %q", msg)

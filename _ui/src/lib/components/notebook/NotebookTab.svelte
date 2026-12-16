@@ -6,19 +6,20 @@
 
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Plus, Play, Save, Trash2, RefreshCw, Square, Download } from '@lucide/svelte';
+  import { Plus, Play, Save, Trash2, RefreshCw, Square, Download, Info, LoaderCircle, X } from '@lucide/svelte';
   import { ApiError } from '@/lib/api/client';
   import * as nb from '@/lib/api/notebooks';
   import { newCell, type NotebookCell, type NotebookResult } from '@/lib/api/notebooks';
   import { connection, persist, closeTab, notebookConnections, ws, type Tab } from '@/lib/stores/workspace.svelte';
   import { t } from '@/lib/i18n/index.svelte';
+  import { session } from '@/lib/stores/session.svelte';
   import { toast, errorMessage } from '@/lib/stores/toast.svelte';
   import { download, formatDuration } from '@/lib/helper/format';
   import { copyText } from '@/lib/helper/clipboard';
-  import ResultPanel from '@/lib/components/result/ResultPanel.svelte';
   import Modal from '@/lib/components/ui/Modal.svelte';
   import NotebookCellEditor from '@/lib/components/notebook/NotebookCellEditor.svelte';
-  import NotebookRuns from '@/lib/components/notebook/NotebookRuns.svelte';
+  import NotebookCellOutput from '@/lib/components/notebook/NotebookCellOutput.svelte';
+  import NotebookRunList from '@/lib/components/notebook/NotebookRunList.svelte';
   import NotebookSharing from '@/lib/components/notebook/NotebookSharing.svelte';
 
   let { tab }: { tab: Tab } = $props();
@@ -31,15 +32,14 @@
   let busy = $state(false);
   let error = $state('');
   const dataText = $derived(tab.notebookInput || '{}');
-  let selected = $state('');
   let preview = $state<NotebookResult | null>(null);
   let pending = $state<{ cell: string; background: boolean } | null>(null);
-  let resultTab = $state<Tab | null>(null);
-  let runsView = $state<NotebookRuns>();
-  let runsOffset = $state(0);
+  let runsView = $state<NotebookRunList>();
   const endpoint = $derived(new URL(`./api/v1/run/${note?.path || ''}`, location.href.split('#')[0]).href);
   const shellQuote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
-  const curl = $derived(`curl -X POST ${shellQuote(endpoint)} \\\n  -H 'Authorization: Bearer YOUR_TOKEN' \\\n  -H 'Content-Type: application/json' \\\n  --data ${shellQuote(dataText)}`);
+  // QUERY sends the input in the body and never writes; POST may write.
+  let curlMethod = $state<'POST' | 'QUERY'>('POST');
+  const curl = $derived(`curl -X ${curlMethod} ${shellQuote(endpoint)} \\\n  -H 'Authorization: Bearer YOUR_TOKEN' \\\n  -H 'Content-Type: application/json' \\\n  --data ${shellQuote(dataText)}`);
 
   function changed() { tab.dirty = true; if (note) tab.title = note.name || t('notebook.untitled'); persist(); }
   async function load() {
@@ -51,11 +51,14 @@
     try { tab.notebook = await nb.getNotebook(tab.savedId); tab.title = tab.notebook.name; tab.dirty = false; fresh.add(tab.id); persist(); }
     catch (e) { error = errorMessage(e); } finally { loading = false; }
   }
-  onMount(() => { if (!tab.notebook || (tab.savedId && !tab.dirty && !fresh.has(tab.id))) void load(); selected = tab.notebookResult?.cells.at(-1)?.path || ''; });
-  $effect(() => {
-    const cell = tab.notebookResult?.cells.find((c) => c.path === selected);
-    resultTab = cell?.result ? { ...tab, kind: 'query', connectionId: note?.document.cells.find((c) => c.path === selected)?.connection_id || '', running: false, error: '', result: cell.result, activeResult: 0 } : null;
-  });
+  onMount(() => { if (!tab.notebook || (tab.savedId && !tab.dirty && !fresh.has(tab.id))) void load(); });
+  // Each cell shows the output of the last run under it.
+  const outputs = $derived(new Map((tab.notebookResult?.cells ?? []).map((c) => [c.path, c])));
+  function clearOutput(path: string) {
+    const r = tab.notebookResult; if (!r) return;
+    const cells = r.cells.filter((c) => c.path !== path);
+    tab.notebookResult = cells.length ? { ...r, cells } : undefined;
+  }
 
   async function save() {
     if (!note || !editable || busy || tab.running) return;
@@ -100,7 +103,7 @@
     try { return await nb.runNotebook(note.id, body, tab.notebookAbort.signal); }
     catch (e) {
       if (e instanceof ApiError && Array.isArray(e.data?.cells)) {
-        const out = e.data as unknown as NotebookResult; tab.notebookResult = out; selected = out.cells.at(-1)?.path || ''; throw new Error(out.error || errorMessage(e));
+        const out = e.data as unknown as NotebookResult; tab.notebookResult = out; throw new Error(out.error || errorMessage(e));
       } throw e;
     }
   }
@@ -120,7 +123,7 @@
       );
       if (previewOnly || prodWrite) {
         const out = await requestRun(cell, false, {}, true) as NotebookResult;
-        tab.notebookResult = out; selected = out.cells.at(-1)?.path || '';
+        tab.notebookResult = out;
         if (prodWrite && !previewOnly) {
           if (out.cells.some((c) => c.confirmation && c.needs_confirmation)) { preview = { ...out, cells: out.cells.filter((c) => c.needs_confirmation) }; pending = { cell, background }; return; }
           await doRun(cell, background);
@@ -138,7 +141,7 @@
     const out = await requestRun(cell, background, confirmations);
     if (!out) return;
     if (background) { toast(t('notebook.backgroundStarted'), 'info', 5000); if (section === 'runs') await runsView?.loadRuns(); else section = 'runs'; }
-    else { tab.notebookResult = out as NotebookResult; selected = (out as NotebookResult).cells.at(-1)?.path || ''; }
+    else tab.notebookResult = out as NotebookResult;
   }
   async function confirmRun() {
     if (!preview || !pending) return;
@@ -177,37 +180,41 @@
       <button class="btn-primary" onclick={save} disabled={!editable || busy || !tab.dirty}><Save size={14} />{t('common.save')}</button>
     </div>
     <div class="toolbar overflow-x-auto">
-      {#each ['cells', 'parameters', 'endpoint', 'runs', ...(owner && note.id ? ['sharing'] : [])] as s}
+      {#each ['cells', 'parameters', 'endpoint', 'runs', ...(owner && note.id && !session.user?.notebooks_shared ? ['sharing'] : [])] as s}
         <button class="btn whitespace-nowrap" class:bg-active={section === s} aria-pressed={section === s} onclick={() => (section = s)}>{t(`notebook.${s}`)}</button>
       {/each}
     </div>
-    <div class="min-h-0 flex-1 overflow-auto">
+    <div class="min-h-0 flex-1 {section === 'runs' ? 'overflow-hidden' : 'overflow-auto'}">
       {#if section === 'cells'}
-        <div class="toolbar overflow-x-auto">
+        <div class="toolbar sticky top-0 z-10 overflow-x-auto">
           <button class="btn" disabled={!runnable || busy || tab.running || tab.dirty} onclick={() => run()}><Play size={13} />{t('notebook.run')}</button>
           <button class="btn" disabled={!runnable || busy || tab.running || tab.dirty} onclick={() => run('', true)}>{t('notebook.background')}</button>
           <button class="btn" disabled={!runnable || busy || tab.running || tab.dirty} onclick={() => run('', false, true)}>{t('notebook.preview')}</button>
           {#if tab.running}<button class="btn text-danger" onclick={() => tab.notebookAbort?.abort()}><Square size={12} />{t('notebook.cancel')}</button>{/if}
-          <div class="flex-1"></div><button class="btn" onclick={addCell} disabled={!editable || busy}><Plus size={14} />{t('notebook.addCell')}</button>
+          <span class="flex shrink-0 cursor-help text-faint" title={t('notebook.partial')}><Info size={13} /></span>
+          <div class="flex-1"></div>
+          {#if busy}
+            <span class="flex shrink-0 items-center gap-1.5 text-xs text-muted" role="status"><LoaderCircle size={12} class="animate-spin" />{t('notebook.running')}</span>
+          {:else if tab.notebookResult}
+            <span class="flex shrink-0 items-center gap-1.5 text-xs {tab.notebookResult.error ? 'text-danger' : 'text-muted'}" title={tab.notebookResult.error}>
+              {t(`notebook.${tab.notebookResult.status === 'preview' ? 'previewStatus' : tab.notebookResult.status}`)}
+              <span class="font-mono text-faint tabular-nums">{formatDuration(tab.notebookResult.duration_ms)}</span>
+            </span>
+            <button class="icon-btn size-6" onclick={() => (tab.notebookResult = undefined)} title={t('notebook.clearOutputs')} aria-label={t('notebook.clearOutputs')}><X size={13} /></button>
+          {/if}
+          <div class="toolbar-sep"></div>
+          <button class="btn" onclick={addCell} disabled={!editable || busy}><Plus size={14} />{t('notebook.addCell')}</button>
         </div>
-        <p class="border-b border-line-soft px-3 py-2 text-xs text-muted">{t('notebook.partial')}</p>
         <div class="min-w-0">
           {#each note.document.cells as cell, i (cell.id)}
             <NotebookCellEditor {tab} bind:cell={note.document.cells[i]} {i} last={i === note.document.cells.length - 1} {editable} {runnable} {busy} {changed} run={(path) => run(path)} {save} {move} {duplicate} {remove} />
+            {@const out = outputs.get(cell.path)}
+            {#if out && cell.enabled}<NotebookCellOutput {tab} {cell} {out} onclear={() => clearOutput(cell.path)} />{/if}
           {/each}
         </div>
-        {#if busy}<p class="px-3 py-2 text-xs text-muted" role="status">{t('notebook.running')}</p>{/if}
-        {#if tab.notebookResult}
-          <div class="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-2 text-xs">
-            <span class={tab.notebookResult.error ? 'text-danger' : 'text-muted'}>{t(`notebook.${tab.notebookResult.status === 'preview' ? 'previewStatus' : tab.notebookResult.status}`)}</span>
-            <select class="input w-auto max-w-72 text-xs" bind:value={selected} aria-label={t('notebook.results')}>{#each tab.notebookResult.cells as c}<option value={c.path}>{c.path} · {t(`notebook.${c.status === 'preview' ? 'previewStatus' : c.status}`)}</option>{/each}</select>
-            <span class="font-mono text-muted">{formatDuration(tab.notebookResult.duration_ms)}</span>
-          </div>
-          {@const cellResult = tab.notebookResult.cells.find((c) => c.path === selected)}
-          {#if cellResult?.error}<p class="p-3 text-sm text-danger">{cellResult.error}</p>{/if}
-          {#if cellResult?.sql}<pre class="overflow-auto p-3 font-mono text-xs">{cellResult.sql}{cellResult.args?.length ? '\n' + JSON.stringify(cellResult.args, null, 2) : ''}</pre>{/if}
-          {#if resultTab}<div class="h-80 min-h-0 border-b border-line"><ResultPanel tab={resultTab} detached /></div>{/if}
-        {:else}<p class="p-4 text-xs text-muted">{t('notebook.noResults')}</p>{/if}
+        {#if editable}
+          <div class="flex justify-center p-3"><button class="btn-outline" onclick={addCell} disabled={busy}><Plus size={14} />{t('notebook.addCell')}</button></div>
+        {/if}
       {:else if section === 'parameters'}
         <div class="max-w-4xl space-y-4 p-4">
           <p class="text-xs text-muted">{t('notebook.paramHint')}</p>
@@ -233,13 +240,17 @@
             {#if owner}<button class="btn-primary" disabled={!note.id || tab.dirty || busy} onclick={() => publish(true)}>{t('notebook.publish')}</button><button class="btn" disabled={!note.published_version || busy} onclick={() => publish(false)}>{t('notebook.unpublish')}</button>{/if}
           </div>
           <p class="text-xs text-muted">{t('notebook.endpointHint')}</p><p class="text-xs text-muted">{t('notebook.tokenHint')}</p>
-          <code class="block overflow-x-auto border border-line bg-panel p-3 font-mono text-xs">POST {endpoint}<br />POST {endpoint}/&lt;cell-path&gt;</code>
+          <code class="block overflow-x-auto border border-line bg-panel p-3 font-mono text-xs">POST | QUERY {endpoint}<br />POST | QUERY {endpoint}/&lt;cell-path&gt;<br />GET {endpoint}?param=value</code>
+          <p class="text-xs text-muted">{t('notebook.methodsHint')}</p>
+          <div class="segmented" role="group" aria-label={t('notebook.method')}>
+            {#each ['POST', 'QUERY'] as const as m}<button type="button" aria-pressed={curlMethod === m} onclick={() => (curlMethod = m)}>{m}</button>{/each}
+          </div>
           <pre class="overflow-auto border border-line bg-panel p-3 font-mono text-xs">{curl}</pre><button class="btn" onclick={() => copyText(curl, t('notebook.copied'))}>{t('notebook.copy')}</button>
           {#if owner && note.id}<div class="border-t border-line pt-4"><button class="btn text-danger" disabled={busy} onclick={deleteNote}><Trash2 size={13} />{t('common.delete')}</button></div>{/if}
         </div>
       {:else if section === 'runs'}
-        <NotebookRuns bind:this={runsView} bind:offset={runsOffset} {note} {runnable} onerror={(msg) => (error = msg)} />
-      {:else if section === 'sharing' && owner}
+        <NotebookRunList bind:this={runsView} notebook={note.id} canCancel={runnable} />
+      {:else if section === 'sharing' && owner && !session.user?.notebooks_shared}
         <NotebookSharing {note} onerror={(msg) => (error = msg)} />
       {/if}
     </div>

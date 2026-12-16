@@ -236,6 +236,7 @@ func New(cfg *config.Config, st *store.Store, au *auth.Auth, ci *crypto.Cipher, 
 	user.GET("/notebooks/{note}/runs", nb(s.notebookRuns))
 	user.GET("/notebooks/{note}/runs/{run}", nb(s.notebookRunAction))
 	user.POST("/notebooks/{note}/runs/{run}/cancel", nb(s.notebookRunAction))
+	user.GET("/notebook-runs", nb(s.allNotebookRuns))
 	user.GET("/notebook-schedules", nb(s.listNotebookSchedules))
 	user.POST("/notebook-schedules", nb(s.saveNotebookSchedule))
 	user.PUT("/notebook-schedules/{schedule}", nb(s.saveNotebookSchedule))
@@ -245,6 +246,10 @@ func New(cfg *config.Config, st *store.Store, au *auth.Auth, ci *crypto.Cipher, 
 	api.POST("/run/{path}", s.publishedNotebook)
 	api.GET("/run/{path}/{cell}", s.publishedNotebook)
 	api.POST("/run/{path}/{cell}", s.publishedNotebook)
+	// QUERY (RFC draft "safe method with body") sends the input as JSON in
+	// the body like POST but is read-only like GET.
+	api.HandleWithMethod(methodQuery, "/run/{path}", s.publishedNotebook)
+	api.HandleWithMethod(methodQuery, "/run/{path}/{cell}", s.publishedNotebook)
 
 	admin := api.Group("/admin", s.requireUser, s.requireAdmin)
 	admin.GET("/drivers", s.drivers)

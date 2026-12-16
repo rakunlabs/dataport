@@ -27,7 +27,18 @@ type QueryTransferResult struct {
 	Inserted   int64 `json:"inserted"`
 	Skipped    int64 `json:"skipped"`
 	DurationMS int64 `json:"duration_ms"`
+	// SkippedRows holds the first skipped rows with their errors.
+	SkippedRows []SkippedRow `json:"skipped_rows,omitempty"`
 }
+
+// SkippedRow is a row a transfer skipped and the error its insert gave.
+type SkippedRow struct {
+	Error  string `json:"error"`
+	Values []any  `json:"values"`
+}
+
+// maxSkippedRows is how many skipped rows a transfer reports.
+const maxSkippedRows = 100
 
 // QueryRows runs the source query of a query transfer and calls fn with
 // the target columns; rows hands out the mapped rows one by one. It runs on
@@ -165,8 +176,10 @@ func (m *Manager) QueryTransferFrom(ctx context.Context, src *store.Connection, 
 	if dst.ReadOnly {
 		return nil, ErrReadOnly
 	}
-	if src.ID == dst.ID {
-		return nil, errors.New("query transfer needs distinct source and target connections")
+	// Within one connection the source holds a pooled session while the
+	// target opens a second one; a pool of one would wait forever.
+	if src.ID == dst.ID && poolKey(src) == poolKey(dst) && m.Limits(dst).MaxOpen < 2 {
+		return nil, errors.New("a transfer within one connection needs a pool of at least 2 connections")
 	}
 	start := time.Now()
 	out := &QueryTransferResult{}
@@ -175,9 +188,15 @@ func (m *Manager) QueryTransferFrom(ctx context.Context, src *store.Connection, 
 			if !transactional(td) || !useTransaction(td, false) {
 				return errors.New("query transfer requires a transactional target")
 			}
+			// A file database takes one writer and lets no commit pass a
+			// reader of its own, so it cannot read and write itself.
+			if src.ID == dst.ID && (td.Type() == "sqlite" || td.Type() == "duckdb") {
+				return errors.New("a transfer within one SQLite or DuckDB database cannot read and write at once; use INSERT … SELECT in a write cell")
+			}
 			// Savepoint syntax is deliberately restricted to tested dialects.
-			if req.Target.SkipError != "" && td.Type() != "postgres" && td.Type() != "mysql" && td.Type() != "sqlite" {
-				return errors.New("skip-error is supported on PostgreSQL, MySQL and SQLite targets")
+			skips := req.Target.Skips()
+			if skips && !savepoints[td.Type()] {
+				return errors.New("skipping failed rows is supported on PostgreSQL, MySQL, MariaDB and SQLite targets")
 			}
 			return inTransaction(ctx, td, target, req.Timeout, func(run Runner) error {
 				if req.Target.Wipe {
@@ -190,7 +209,7 @@ func (m *Manager) QueryTransferFrom(ctx context.Context, src *store.Connection, 
 				batch := make([][]any, 0, ins.perStmt)
 				insert := func(values [][]any) error { ins.batch = values; return ins.Flush() }
 				attempt := func(values [][]any) (error, error) {
-					if req.Target.SkipError == "" {
+					if !skips {
 						return insert(values), nil
 					}
 					if _, err := run.ExecContext(ctx, "SAVEPOINT dataport_transfer"); err != nil {
@@ -218,7 +237,9 @@ func (m *Manager) QueryTransferFrom(ctx context.Context, src *store.Connection, 
 						batch = batch[:0]
 						return nil
 					}
-					if req.Target.SkipError == "" || !strings.Contains(err.Error(), req.Target.SkipError) {
+					// A failed batch is tried row by row, so one rejected row
+					// does not discard its valid neighbours.
+					if !req.Target.SkipsError(err) || insertControl(err) {
 						return err
 					}
 					for _, row := range batch {
@@ -226,13 +247,19 @@ func (m *Manager) QueryTransferFrom(ctx context.Context, src *store.Connection, 
 						if control != nil {
 							return control
 						}
-						if err != nil {
-							if !strings.Contains(err.Error(), req.Target.SkipError) {
-								return err
-							}
-							out.Skipped++
-						} else {
+						if err == nil {
 							out.Inserted++
+							continue
+						}
+						if !req.Target.SkipsError(err) || insertControl(err) {
+							return err
+						}
+						out.Skipped++
+						if len(out.SkippedRows) < maxSkippedRows {
+							out.SkippedRows = append(out.SkippedRows, SkippedRow{Error: err.Error(), Values: skippedValues(row)})
+						}
+						if req.Target.MaxSkipped > 0 && out.Skipped > int64(req.Target.MaxSkipped) {
+							return fmt.Errorf("more than %d rows were skipped; the last error: %w", req.Target.MaxSkipped, err)
 						}
 					}
 					batch = batch[:0]
@@ -256,6 +283,55 @@ func (m *Manager) QueryTransferFrom(ctx context.Context, src *store.Connection, 
 		out.Inserted = 0
 	}
 	return out, err
+}
+
+// savepoints lists the targets whose savepoints let a transfer skip a
+// failed row and go on in the same transaction.
+var savepoints = map[string]bool{"postgres": true, "mysql": true, "mariadb": true, "sqlite": true}
+
+// insertControl reports an insert error that must stop the transfer even
+// when every row error is skipped: the session, not the row, failed.
+func insertControl(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, sql.ErrTxDone) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{"permission denied", "access denied", "connection reset", "broken pipe", "bad connection", "does not exist", "doesn't exist", "no such table", "no such column", "unknown column", "current transaction is aborted"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// skippedValues copies a skipped row for the report as plain values, so
+// it travels between replicas and to the browser unchanged; long values
+// are cut.
+func skippedValues(row []any) []any {
+	out := make([]any, len(row))
+	for i, v := range row {
+		switch x := v.(type) {
+		case nil, bool, int64, float64:
+			out[i] = x
+		case int:
+			out[i] = int64(x)
+		case int32:
+			out[i] = int64(x)
+		case float32:
+			out[i] = float64(x)
+		case []byte:
+			out[i] = fmt.Sprintf("<%d bytes>", len(x))
+		case time.Time:
+			out[i] = x.Format(time.RFC3339Nano)
+		default:
+			s := fmt.Sprint(x)
+			if len(s) > 200 {
+				s = s[:200] + "…"
+			}
+			out[i] = s
+		}
+	}
+	return out
 }
 
 // transferMappings resolves the mappings of a transfer against the source
@@ -311,11 +387,17 @@ func mapTransferValue(v any, mapping notebook.Mapping, transform *template.Templ
 				r[i] = rune(c)
 			}
 			v = string(r)
-		} else if mapping.Type != "" || transform != nil {
+		} else if mapping.Type != "" || mapping.SourceType != "" || transform != nil {
 			v = string(b)
 		} else {
 			return bytes.Clone(b), nil
 		}
+	}
+	// The source type reads the value first, so a template sees a date as
+	// a date and a number as a number.
+	v, err := convertTransferValue(v, mapping.SourceType)
+	if err != nil {
+		return nil, fmt.Errorf("source %w", err)
 	}
 	if transform != nil {
 		if len(fmt.Sprint(v)) > 1<<20 {
@@ -327,11 +409,20 @@ func mapTransferValue(v any, mapping notebook.Mapping, transform *template.Templ
 		}
 		v = b.String()
 	}
-	switch mapping.Type {
+	return convertTransferValue(v, mapping.Type)
+}
+
+// convertTransferValue turns a value into a string, an exact decimal
+// number written as text or a date; an empty type keeps the value.
+func convertTransferValue(v any, typ string) (any, error) {
+	switch typ {
 	case "string":
+		if t, ok := v.(time.Time); ok {
+			return t.Format(time.RFC3339Nano), nil
+		}
 		return fmt.Sprint(v), nil
 	case "number":
-		s := fmt.Sprint(v)
+		s := strings.TrimSpace(fmt.Sprint(v))
 		if len(s) > 256 {
 			return nil, errors.New("number is too long")
 		}
@@ -343,8 +434,9 @@ func mapTransferValue(v any, mapping notebook.Mapping, transform *template.Templ
 		if _, ok := v.(time.Time); ok {
 			return v, nil
 		}
-		for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02"} {
-			if t, err := time.Parse(layout, fmt.Sprint(v)); err == nil {
+		s := strings.TrimSpace(fmt.Sprint(v))
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999", "2006-01-02T15:04:05", "2006-01-02", "02.01.2006"} {
+			if t, err := time.Parse(layout, s); err == nil {
 				return t, nil
 			}
 		}

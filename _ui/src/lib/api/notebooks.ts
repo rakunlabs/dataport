@@ -17,8 +17,13 @@ export interface NotebookCell {
   timeout_sec?: number;
   dependencies: string[];
 }
-export interface NotebookMapping { source: string; target: string; type: string; nullable: boolean; template: string; encoding: string }
-export interface NotebookTransfer { connection_id: string; schema: string; table: string; wipe: boolean; batch: number; skip_error: string; mappings: NotebookMapping[]; keep_unmapped?: boolean }
+export interface NotebookMapping { source: string; target: string; source_type?: string; type: string; nullable: boolean; template: string; encoding: string }
+export interface NotebookTransfer {
+  connection_id: string; schema: string; table: string; wipe: boolean; batch: number; mappings: NotebookMapping[]; keep_unmapped?: boolean;
+  // A row whose insert error contains one of these texts is skipped, or
+  // any row with skip_all; past max_skipped the transfer stops.
+  skip_error: string; skip_errors?: string[]; skip_all?: boolean; max_skipped?: number;
+}
 export interface NotebookParameter { name: string; type: 'string' | 'number' | 'boolean' | 'json'; required: boolean; default?: unknown }
 export interface NotebookDocument { cells: NotebookCell[]; parameters: NotebookParameter[] }
 export interface Notebook {
@@ -30,6 +35,8 @@ export interface Notebook {
   version: number;
   published_version: number;
   permission: 'owner' | 'edit' | 'run' | 'view';
+  // Set in listings: the owner's username.
+  owner_name?: string;
   created_at: number;
   updated_at: number;
 }
@@ -45,6 +52,11 @@ export interface NotebookCellResult {
   // The cell runs only with its confirmation: a production write, or an
   // UPDATE or DELETE without WHERE.
   needs_confirmation?: boolean;
+  // The connection the cell ran on, when it started and the rows it read
+  // or changed; kept in the run history.
+  connection?: string;
+  started_at?: number;
+  rows?: number;
 }
 export interface NotebookResult { id: string; status: string; error?: string; cells: NotebookCellResult[]; duration_ms: number }
 export interface NotebookRun {
@@ -55,7 +67,15 @@ export interface NotebookRun {
   created_at: number;
   updated_at: number;
   info: { cells?: NotebookCellResult[]; error?: string; duration_ms?: number };
+  user_id: string;
+  notebook_id: string;
+  cancel_requested?: boolean;
+  // Who ran it and which notebook.
+  username?: string;
+  notebook_name?: string;
+  notebook_path?: string;
 }
+export interface NotebookRunFilter { notebook?: string; status?: string; source?: string; q?: string; mine?: boolean; limit?: number; offset?: number }
 export interface NotebookAccess { subject_type: string; subject_id: string; permission: string }
 export interface NotebookSubject { id: string; name: string; type: string }
 export interface NotebookContent { name: string; path: string; document: NotebookDocument }
@@ -69,6 +89,7 @@ export const deleteNotebook = (id: string) => api.del(`/notebooks/${id}`);
 export const publishNotebook = (id: string, version: number, publish: boolean) => api.post<Notebook>(`/notebooks/${id}/publish`, { version, publish });
 export const runNotebook = (id: string, body: NotebookRunRequest, signal?: AbortSignal) => api.post<NotebookResult | NotebookRun>(`/notebooks/${id}/run`, body, signal);
 export const listNotebookRuns = (id: string, offset: number, limit = 25) => api.get<NotebookRun[]>(`/notebooks/${id}/runs${qs({ limit, offset })}`);
+export const listAllNotebookRuns = (f: NotebookRunFilter) => api.get<NotebookRun[]>(`/notebook-runs${qs({ ...f, mine: f.mine ? '1' : undefined })}`);
 export const cancelNotebookRun = (id: string, runId: string) => api.post(`/notebooks/${id}/runs/${runId}/cancel`);
 export const getNotebookAccess = (id: string) => api.get<NotebookAccess[]>(`/notebooks/${id}/access`);
 export const setNotebookAccess = (id: string, access: NotebookAccess[]) => api.put<NotebookAccess[]>(`/notebooks/${id}/access`, access);
