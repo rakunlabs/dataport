@@ -317,6 +317,8 @@ func New(cfg *config.Config, st *store.Store, au *auth.Auth, ci *crypto.Cipher, 
 		base.Handle("/mcp", h)
 		// One endpoint per connection, for clients set up for one database.
 		base.Handle("/mcp/{conn}", h)
+		// Download links of dataport_export; each is its own credential.
+		base.GET(mcpExportPath+"{key}", s.mcpDownload)
 
 		s.registerOAuth()
 

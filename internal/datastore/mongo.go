@@ -816,3 +816,72 @@ func bsonUpdate(v json.RawMessage) (any, error) {
 
 	return bsonDoc("update", v)
 }
+
+// ExportDocuments streams every document a find or a pipeline returns.
+func (m *mongoStore) ExportDocuments(ctx context.Context, req ExportDocuments, fn func(doc json.RawMessage) error) error {
+	if strings.TrimSpace(req.Statement) != "" {
+		return fmt.Errorf("%w: MongoDB runs no statements; export with a filter or a pipeline", ErrBadRequest)
+	}
+
+	coll, err := m.coll(req.Ref)
+	if err != nil {
+		return err
+	}
+
+	var cur *mongo.Cursor
+
+	if filterOf(req.Pipeline) != nil {
+		stages, err := bsonArray("pipeline", req.Pipeline)
+		if err != nil {
+			return err
+		}
+
+		if cur, err = coll.Aggregate(ctx, stages, options.Aggregate().SetAllowDiskUse(true)); err != nil {
+			return m.fail(ctx, err)
+		}
+	} else {
+		filter, err := bsonDoc("filter", req.Filter)
+		if err != nil {
+			return err
+		}
+
+		opts := options.Find()
+
+		if p := filterOf(req.Projection); p != nil {
+			d, err := bsonDoc("projection", p)
+			if err != nil {
+				return err
+			}
+
+			opts.SetProjection(d)
+		}
+
+		if s := filterOf(req.Sort); s != nil {
+			d, err := bsonDoc("sort", s)
+			if err != nil {
+				return err
+			}
+
+			opts.SetSort(d)
+		}
+
+		if cur, err = coll.Find(ctx, filter, opts); err != nil {
+			return m.fail(ctx, err)
+		}
+	}
+
+	defer func() { _ = cur.Close(ctx) }()
+
+	for cur.Next(ctx) {
+		d, err := extJSON(cur.Current)
+		if err != nil {
+			return err
+		}
+
+		if err := fn(d); err != nil {
+			return err
+		}
+	}
+
+	return m.fail(ctx, cur.Err())
+}

@@ -2045,6 +2045,9 @@ const tr: Messages = {
         mcp_max_cell_chars: 'Ajanlar için en uzun metin değeri',
         mcp_max_schema_tables: 'Şema özetindeki tablo sayısı',
         mcp_token_ttl: 'En uzun token ömrü',
+        mcp_export_enabled: 'Ajanlar sonuçların tamamını dosyaya aktarabilir',
+        mcp_export_max_rows: 'Dışa aktarım başına satır',
+        mcp_export_timeout: 'Dışa aktarımın süre sınırı',
       },
       hints: {
         query_default_max_rows: 'Bağlantı belirtmediğinde. Kullanıcılar sekme başına daha fazlasını isteyebilir.',
@@ -2063,6 +2066,9 @@ const tr: Messages = {
         mcp_max_cell_chars: '0 değerleri kısaltmaz.',
         mcp_max_schema_tables: '0 sınırsız demektir.',
         mcp_token_ttl: 'OAuth girişinin süresi de budur. 0 hiç süresi dolmayan tokenlara izin verir.',
+        mcp_export_enabled: 'Ajanlar, yukarıdaki satır sınırını aşarak tüm satırları içeren tek kullanımlık bir indirme bağlantısı alır. Her indirme sorgu günlüğüne yazılır.',
+        mcp_export_max_rows: '0 sınır yok demektir.',
+        mcp_export_timeout: '0 bağlantının süre sınırını korur.',
       },
     },
     cluster: {

@@ -64,6 +64,9 @@ var settingFields = []settingField{
 	{Key: "mcp.max_cell_chars", Section: "mcp", Kind: kindInt, Min: 0, Max: 1_000_000, ptr: func(c *config.Config) any { return &c.MCP.MaxCellChars }},
 	{Key: "mcp.max_schema_tables", Section: "mcp", Kind: kindInt, Min: 0, Max: 10_000, ptr: func(c *config.Config) any { return &c.MCP.MaxSchemaTables }},
 	{Key: "mcp.token_ttl", Section: "mcp", Kind: kindDuration, Unit: "d", Min: 0, Max: 10 * 365 * 86400, ptr: func(c *config.Config) any { return &c.MCP.TokenTTL }},
+	{Key: "mcp.export_enabled", Section: "mcp", Kind: kindBool, ptr: func(c *config.Config) any { return &c.MCP.ExportEnabled }},
+	{Key: "mcp.export_max_rows", Section: "mcp", Kind: kindInt, Min: 0, Max: 1_000_000_000, ptr: func(c *config.Config) any { return &c.MCP.ExportMaxRows }},
+	{Key: "mcp.export_timeout", Section: "mcp", Kind: kindDuration, Unit: "m", Min: 0, Max: 7 * 86400, ptr: func(c *config.Config) any { return &c.MCP.ExportTimeout }},
 }
 
 func settingFieldFor(key string) *settingField {

@@ -226,6 +226,14 @@ type MCP struct {
 	// TokenTTL is the longest lifetime a new access token may have; zero
 	// allows tokens that never expire.
 	TokenTTL time.Duration `cfg:"token_ttl" default:"2160h"`
+	// ExportEnabled lets agents export whole results as files through
+	// one-time download links, past MaxRows.
+	ExportEnabled bool `cfg:"export_enabled" default:"true"`
+	// ExportMaxRows caps the rows of one export; zero writes every row.
+	ExportMaxRows int `cfg:"export_max_rows" default:"0"`
+	// ExportTimeout limits an export instead of the connection's time limit;
+	// zero keeps the connection's. query.max_timeout still caps it.
+	ExportTimeout time.Duration `cfg:"export_timeout" default:"0s"`
 }
 
 func Load(ctx context.Context) (*Config, error) {

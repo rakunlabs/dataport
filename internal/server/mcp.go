@@ -30,6 +30,9 @@ type mcpCaller struct {
 	// endpoint (/mcp/<name>) or the one the token was made for. Empty
 	// allows every connection of the user.
 	scope string
+	// base is the address the caller reached dataport at, which download
+	// links are built on; empty where there is none, as for the assistant.
+	base string
 }
 
 func (s *Server) mcpHandler() http.Handler {
@@ -93,7 +96,7 @@ func (s *Server) mcpAuthenticate(r *http.Request) (*mcpCaller, int, string) {
 		return nil, http.StatusUnauthorized, "unknown or expired token"
 	}
 
-	caller := &mcpCaller{user: user, token: t, scope: t.ConnectionID}
+	caller := &mcpCaller{user: user, token: t, scope: t.ConnectionID, base: s.publicBase(r)}
 
 	name := r.PathValue("conn")
 	if name == "" {
@@ -155,6 +158,11 @@ func (s *Server) newMCPServer(caller *mcpCaller) *mcp.Server {
 
 	s.registerMCPTools(server, caller.token.ReadOnly, notebooks, !s.docsOff())
 
+	// Exports hand out links, which need the address the caller reached.
+	if caller.base != "" && s.mcpCfg().ExportEnabled {
+		s.registerExportTool(server)
+	}
+
 	if mcpAdmin(caller) && !s.docsOff() {
 		s.registerMCPAdminTools(server, caller.token.ReadOnly)
 	}
@@ -196,6 +204,8 @@ func mcpInstructions(cfg config.MCP, readOnly, notebooks bool) string {
 	fmt.Fprintf(&b, "- Results are capped at %d rows per statement and long values are shortened. ", cfg.MaxRows)
 	b.WriteString("If truncated is true you see part of the result: narrow it with WHERE, LIMIT or aggregates.\n")
 	b.WriteString("- Each call runs in one transaction managed by dataport; BEGIN, COMMIT and ROLLBACK are refused.\n")
+	b.WriteString("- When the user wants a whole result or table as a file (CSV, JSON, NDJSON, SQL), use " + mcpToolPrefix + "export when it is offered: " +
+		"it writes every row to a file on the user's machine instead of into the conversation.\n")
 	b.WriteString("- For a slow query, read its plan with " + mcpToolPrefix + "explain before rewriting it.\n")
 	b.WriteString("- Connections of kind vector (Qdrant, Milvus, Elasticsearch, OpenSearch, Chroma, Pinecone) run no SQL: use " + mcpToolPrefix + "vector_collections, " +
 		mcpToolPrefix + "vector_describe_collection, " + mcpToolPrefix + "vector_scroll and " + mcpToolPrefix + "vector_search there.\n")

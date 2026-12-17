@@ -115,6 +115,9 @@ restart.
 | MCP: longest text value | `2000` | Longer text values are shortened for agents |
 | MCP: tables per schema overview | `100` | Tables described by one `dataport_schema_context` call |
 | MCP: longest token lifetime | `90 days` | Longest lifetime of an access token, and of an OAuth sign-in before the client must sign in again; `0` allows tokens that never expire |
+| MCP: exports to files | on | Agents may export whole results to files through one-time download links (`dataport_export`) |
+| MCP: rows per export | `0` | Most rows one export writes; `0` means no limit |
+| MCP: time limit of an export | `0` | Time limit of an export instead of the connection's; `0` keeps the connection's |
 | MCP: stateless | off | No MCP sessions on the server, for replicas without sticky sessions; production writes are then refused |
 
 ## Replicas and cluster
@@ -1165,8 +1168,54 @@ code needs about given tables: columns with comments and defaults, ready
 `JOIN` clauses both ways, unique keys for upserts, triggers, a view's
 definition, row estimates and the columns of related tables),
 `dataport_schema_report` (the documentation's map and anomalies of a whole
-schema), `dataport_query` (read-only, rolled back) and `dataport_execute`
-(only for tokens that may write).
+schema), `dataport_query` (read-only, rolled back), `dataport_export` and
+`dataport_execute` (only for tokens that may write).
+
+**Exports to files.** The reading tools return a capped page into the
+conversation. When the user wants the data itself, `dataport_export` writes
+all of it to a file on the user's machine, as CSV, JSON or NDJSON (one object
+a line):
+
+- SQL connections: every row of one reading statement, or whole tables, also
+  as SQL `INSERT` statements with the `CREATE TABLE` statements if asked.
+  Several tables in CSV, JSON or NDJSON come as a zip with a file each;
+- document connections: every document of a collection a filter matches,
+  with a projection and sort as for `dataport_document_find`, or the result of
+  a MongoDB pipeline (`$out` and `$merge` are refused), or of a DynamoDB
+  PartiQL `SELECT`. In CSV the columns are those of the projection, else the
+  fields of the first document; values such as `{"$oid": …}` are written as
+  their value and nested ones as JSON;
+- key-value connections: every key a pattern (and a type) matches, each with
+  its type, time to live and whole value, up to a million elements or 64 MiB
+  of a string per key; a longer value is cut and marked `truncated`.
+
+The tool checks the export (the statement is one read, the tables exist, the
+database accepts the account) and returns a link with a command such as:
+
+```sh
+curl -sS --fail-with-body --compressed -o 'orders.csv.part' 'https://dataport.example.com/mcp/export/…' && mv 'orders.csv.part' 'orders.csv'
+```
+
+The agent runs it on the user's machine; the file gets its name only once it
+is complete, and when the download fails the reason is in the `.part` file.
+An agent that cannot run commands gives the user the link to open in the
+browser. Link previews that send `HEAD` do not use the link up. The rows stream from the
+database into the download, gzip-compressed on the way, and are never stored
+on the server. The link needs no token but:
+
+- opens **once**, on any replica, and expires after 10 minutes; only a hash of
+  it is stored, so a link seen later, such as in a proxy log, is useless;
+- is checked again when it opens: the user, the token (revoked or expired),
+  the grant, the connection's visibility to agents and the user's MCP access;
+- runs the read in a read-only transaction on SQL databases, like
+  `dataport_query`;
+- is written to the query log with source `mcp` and the number of rows.
+
+Links are built on the external URL when one is set, otherwise on the address
+the agent reached dataport at. Under *Settings → Server* administrators can
+turn exports for agents off, cap the rows of one export and give exports a
+time limit of their own instead of the connection's (the server's maximum
+still applies).
 
 Vector connections (`kind: vector` in `dataport_list_connections`: Qdrant,
 Milvus, Elasticsearch, OpenSearch, Chroma and Pinecone) have tools

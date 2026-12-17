@@ -353,14 +353,24 @@ func (d *dynamoStore) Find(ctx context.Context, ref DocRef, req FindRequest) (*F
 		return nil, fmt.Errorf("%w: DynamoDB returns items in key order; it does not sort", ErrBadRequest)
 	}
 
-	cond, params, err := condition(req.Filter)
+	stmt, params, err := findStatement(ref, req.Filter, req.Projection)
 	if err != nil {
 		return nil, err
 	}
 
+	return d.run(ctx, stmt, params, req.Cursor, req.Limit)
+}
+
+// findStatement is the PartiQL SELECT of a find.
+func findStatement(ref DocRef, filter, projection json.RawMessage) (string, []types.AttributeValue, error) {
+	cond, params, err := condition(filter)
+	if err != nil {
+		return "", nil, err
+	}
+
 	columns := "*"
 
-	if p := filterOf(req.Projection); p != nil {
+	if p := filterOf(projection); p != nil {
 		var m map[string]any
 		_ = json.Unmarshal(p, &m)
 
@@ -368,7 +378,7 @@ func (d *dynamoStore) Find(ctx context.Context, ref DocRef, req FindRequest) (*F
 
 		for k, v := range m {
 			if v == false || v == float64(0) {
-				return nil, fmt.Errorf("%w: DynamoDB projections list the attributes to keep", ErrBadRequest)
+				return "", nil, fmt.Errorf("%w: DynamoDB projections list the attributes to keep", ErrBadRequest)
 			}
 
 			names = append(names, quoteName(k))
@@ -386,7 +396,7 @@ func (d *dynamoStore) Find(ctx context.Context, ref DocRef, req FindRequest) (*F
 		stmt += " WHERE " + cond
 	}
 
-	return d.run(ctx, stmt, params, req.Cursor, req.Limit)
+	return stmt, params, nil
 }
 
 // run runs a statement a page at a time; the cursor is DynamoDB's next
@@ -850,4 +860,61 @@ func taggedAttr(tag string, v any) (types.AttributeValue, bool, error) {
 	}
 
 	return nil, false, nil
+}
+
+// ExportDocuments streams every item a find or a SELECT statement returns,
+// following DynamoDB's pages to the end.
+func (d *dynamoStore) ExportDocuments(ctx context.Context, req ExportDocuments, fn func(doc json.RawMessage) error) error {
+	if filterOf(req.Pipeline) != nil {
+		return fmt.Errorf("%w: DynamoDB has no aggregation pipelines; export a PartiQL SELECT instead", ErrBadRequest)
+	}
+
+	stmt := strings.TrimSpace(req.Statement)
+
+	var params []types.AttributeValue
+
+	if stmt == "" {
+		if filterOf(req.Sort) != nil {
+			return fmt.Errorf("%w: DynamoDB returns items in key order; it does not sort", ErrBadRequest)
+		}
+
+		var err error
+
+		stmt, params, err = findStatement(req.Ref, req.Filter, req.Projection)
+		if err != nil {
+			return err
+		}
+	} else if d.StatementWrites(stmt) {
+		return fmt.Errorf("%w: only a SELECT statement can be exported", ErrBadRequest)
+	}
+
+	var token string
+
+	for {
+		in := &dynamodb.ExecuteStatementInput{Statement: aws.String(stmt), Parameters: params}
+		if token != "" {
+			in.NextToken = aws.String(token)
+		}
+
+		out, err := d.client.ExecuteStatement(ctx, in)
+		if err != nil {
+			return d.fail(ctx, err)
+		}
+
+		for _, item := range out.Items {
+			b, err := json.Marshal(itemJSON(item))
+			if err != nil {
+				return err
+			}
+
+			if err := fn(b); err != nil {
+				return err
+			}
+		}
+
+		token = aws.ToString(out.NextToken)
+		if token == "" {
+			return nil
+		}
+	}
 }

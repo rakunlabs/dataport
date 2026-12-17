@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"net"
 	"slices"
 	"strconv"
@@ -924,4 +925,206 @@ func plainReply(v any) any {
 	}
 
 	return v
+}
+
+// ExportKeys scans every key a pattern and type match and hands each over
+// with its whole value, up to MaxExportElements elements or
+// MaxExportStringBytes of a string. A key that expires during the export
+// is left out.
+func (r *redisStore) ExportKeys(ctx context.Context, req ExportKeys, fn func(v *KVValue) error) error {
+	c, done, err := r.client(req.DB)
+	if err != nil {
+		return err
+	}
+	defer done()
+
+	pattern := req.Pattern
+	if pattern == "" {
+		pattern = "*"
+	}
+
+	// SCAN may return a key twice; a set of hashes keeps it from being
+	// written twice, at a few bytes a key however long the keys are.
+	seed := maphash.MakeSeed()
+	seen := map[uint64]struct{}{}
+
+	var cursor uint64
+
+	for {
+		var page []string
+
+		page, cursor, err = c.ScanType(ctx, cursor, pattern, 500, req.Type).Result()
+		if err != nil {
+			return r.fail(ctx, err)
+		}
+
+		slices.Sort(page)
+
+		for _, key := range page {
+			h := maphash.String(seed, key)
+			if _, dup := seen[h]; dup {
+				continue
+			}
+
+			seen[h] = struct{}{}
+
+			v, err := r.exportValue(ctx, c, key)
+			if err != nil {
+				return r.fail(ctx, err)
+			}
+
+			if v == nil {
+				continue
+			}
+
+			if err := fn(v); err != nil {
+				return err
+			}
+		}
+
+		if cursor == 0 {
+			return nil
+		}
+	}
+}
+
+// exportValue reads a whole value; nil when the key is gone.
+func (r *redisStore) exportValue(ctx context.Context, c *redis.Client, key string) (*KVValue, error) {
+	typ, err := c.Type(ctx, key).Result()
+	if err != nil || typ == "none" {
+		return nil, err
+	}
+
+	ttl, err := c.PTTL(ctx, key).Result()
+	if err != nil {
+		return nil, err
+	}
+
+	v := &KVValue{Key: key, Type: typ, TTL: ttlMillis(ttl)}
+
+	const last = MaxExportElements - 1
+
+	switch typ {
+	case "string":
+		if v.Length, err = c.StrLen(ctx, key).Result(); err != nil {
+			return nil, err
+		}
+
+		s, err := c.GetRange(ctx, key, 0, MaxExportStringBytes-1).Result()
+		if err != nil {
+			return nil, err
+		}
+
+		v.Truncated = v.Length > MaxExportStringBytes
+
+		if t, ok := text(s); ok {
+			v.Value = t
+		} else {
+			v.Value, v.Binary = base64.StdEncoding.EncodeToString([]byte(s)), true
+		}
+	case "hash":
+		if v.Length, err = c.HLen(ctx, key).Result(); err != nil {
+			return nil, err
+		}
+
+		m := map[string]string{}
+
+		var cursor uint64
+
+		for {
+			var page []string
+
+			if page, cursor, err = c.HScan(ctx, key, cursor, "*", 1000).Result(); err != nil {
+				return nil, err
+			}
+
+			for i := 0; i+1 < len(page) && len(m) < MaxExportElements; i += 2 {
+				m[page[i]] = page[i+1]
+			}
+
+			if cursor == 0 || len(m) >= MaxExportElements {
+				break
+			}
+		}
+
+		v.Value = m
+	case "list":
+		if v.Length, err = c.LLen(ctx, key).Result(); err != nil {
+			return nil, err
+		}
+
+		if v.Value, err = c.LRange(ctx, key, 0, last).Result(); err != nil {
+			return nil, err
+		}
+	case "set":
+		if v.Length, err = c.SCard(ctx, key).Result(); err != nil {
+			return nil, err
+		}
+
+		members := []string{}
+
+		var cursor uint64
+
+		for {
+			var page []string
+
+			if page, cursor, err = c.SScan(ctx, key, cursor, "*", 1000).Result(); err != nil {
+				return nil, err
+			}
+
+			members = append(members, page...)
+			if cursor == 0 || len(members) >= MaxExportElements {
+				break
+			}
+		}
+
+		if len(members) > MaxExportElements {
+			members = members[:MaxExportElements]
+		}
+
+		slices.Sort(members)
+		v.Value = members
+	case "zset":
+		if v.Length, err = c.ZCard(ctx, key).Result(); err != nil {
+			return nil, err
+		}
+
+		zs, err := c.ZRangeWithScores(ctx, key, 0, last).Result()
+		if err != nil {
+			return nil, err
+		}
+
+		members := make([]ZMember, len(zs))
+		for i, z := range zs {
+			members[i] = ZMember{Member: fmt.Sprint(z.Member), Score: Score(z.Score)}
+		}
+
+		v.Value = members
+	case "stream":
+		if v.Length, err = c.XLen(ctx, key).Result(); err != nil {
+			return nil, err
+		}
+
+		// Oldest first, as a file is read.
+		msgs, err := c.XRangeN(ctx, key, "-", "+", MaxExportElements).Result()
+		if err != nil {
+			return nil, err
+		}
+
+		entries := make([]StreamEntry, len(msgs))
+		for i, m := range msgs {
+			entries[i] = StreamEntry{ID: m.ID, Fields: m.Values}
+		}
+
+		v.Value = entries
+	}
+
+	if typ != "string" {
+		v.Truncated = v.Length > MaxExportElements
+		v.Value, v.Binary = binarySafe(v.Value)
+	}
+
+	v.Key = keyText(key)
+
+	return v, nil
 }

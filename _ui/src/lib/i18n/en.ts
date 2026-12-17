@@ -1964,6 +1964,9 @@ const en = {
         mcp_max_cell_chars: 'Longest text value for agents',
         mcp_max_schema_tables: 'Tables per schema overview',
         mcp_token_ttl: 'Longest token lifetime',
+        mcp_export_enabled: 'Agents may export whole results to files',
+        mcp_export_max_rows: 'Rows per export',
+        mcp_export_timeout: 'Time limit of an export',
       },
       hints: {
         query_default_max_rows: 'When the connection sets none. Users may ask for more per tab.',
@@ -1982,6 +1985,9 @@ const en = {
         mcp_max_cell_chars: '0 keeps values whole.',
         mcp_max_schema_tables: '0 means no limit.',
         mcp_token_ttl: 'Also how long an OAuth sign-in lasts. 0 allows tokens that never expire.',
+        mcp_export_enabled: 'Agents get a one-time download link with every row, past the row limit above. Each download is in the query log.',
+        mcp_export_max_rows: '0 means no limit.',
+        mcp_export_timeout: '0 keeps the connection\'s time limit.',
       },
     },
     cluster: {

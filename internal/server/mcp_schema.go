@@ -71,6 +71,16 @@ func (s *Server) mcpGrant(ctx context.Context, req *mcp.CallToolRequest, name st
 		return nil, "", nil, err
 	}
 
+	g, password, err := s.mcpGrantOf(ctx, caller, name)
+	if err != nil {
+		return nil, "", nil, err
+	}
+
+	return g, password, caller, nil
+}
+
+// mcpGrantOf is mcpGrant for a known caller.
+func (s *Server) mcpGrantOf(ctx context.Context, caller *mcpCaller, name string) (*store.Grant, string, error) {
 	name = strings.TrimSpace(name)
 
 	// An endpoint or token for one connection needs no name.
@@ -78,17 +88,17 @@ func (s *Server) mcpGrant(ctx context.Context, req *mcp.CallToolRequest, name st
 
 	if id == "" {
 		if name == "" {
-			return nil, "", nil, errors.New("connection is required; call dataport_list_connections")
+			return nil, "", errors.New("connection is required; call dataport_list_connections")
 		}
 
 		grants, err := s.store.ListGrants(ctx, caller.user)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", err
 		}
 
 		g := findGrant(mcpVisible(grants), name)
 		if g == nil {
-			return nil, "", nil, fmt.Errorf("unknown connection %q; call dataport_list_connections", name)
+			return nil, "", fmt.Errorf("unknown connection %q; call dataport_list_connections", name)
 		}
 
 		id = g.Connection.ID
@@ -96,32 +106,32 @@ func (s *Server) mcpGrant(ctx context.Context, req *mcp.CallToolRequest, name st
 
 	g, password, err := s.resolveGrant(ctx, caller.user, id)
 	if err == nil && caller.scope != "" && name != "" && findGrant([]*store.Grant{g}, name) == nil {
-		return nil, "", nil, fmt.Errorf("this endpoint only serves connection %q", g.Connection.Name)
+		return nil, "", fmt.Errorf("this endpoint only serves connection %q", g.Connection.Name)
 	}
 
 	if err != nil {
 		var credErr *credentialsError
 		if errors.As(err, &credErr) {
-			return nil, "", nil, &credentialsError{msg: credErr.msg + ": the user has to open this connection in dataport and sign in with their database account first"}
+			return nil, "", &credentialsError{msg: credErr.msg + ": the user has to open this connection in dataport and sign in with their database account first"}
 		}
 
-		return nil, "", nil, err
+		return nil, "", err
 	}
 
 	if g.Connection.HideMCP {
-		return nil, "", nil, fmt.Errorf("connection %q is not available to agents", g.Connection.Name)
+		return nil, "", fmt.Errorf("connection %q is not available to agents", g.Connection.Name)
 	}
 
 	mode, err := s.mcpMode(ctx, caller, g)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", err
 	}
 
 	if mode == store.MCPOff {
-		return nil, "", nil, mcpAllows(mode, g, "")
+		return nil, "", mcpAllows(mode, g, "")
 	}
 
-	return g, password, caller, nil
+	return g, password, nil
 }
 
 // mcpDocGrant is mcpGrant for the documentation tools. On a connection

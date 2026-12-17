@@ -136,6 +136,31 @@ func TestDynamoLive(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An export reads every item a find or a SELECT matches.
+	exp := d.(DocumentExporter) //nolint:forcetypeassert // dynamodb exports
+
+	var exported []string
+
+	collect := func(doc json.RawMessage) error {
+		exported = append(exported, string(doc))
+
+		return nil
+	}
+
+	if err := exp.ExportDocuments(ctx, ExportDocuments{Ref: ref, Filter: json.RawMessage(`"status = 'open'"`)}, collect); err != nil || len(exported) != 2 {
+		t.Fatalf("export: %v %v", exported, err)
+	}
+
+	exported = nil
+
+	if err := exp.ExportDocuments(ctx, ExportDocuments{Statement: `SELECT "id" FROM "orders" WHERE "customer" = 'ada'`}, collect); err != nil || len(exported) != 2 {
+		t.Fatalf("export of a statement: %v %v", exported, err)
+	}
+
+	if err := exp.ExportDocuments(ctx, ExportDocuments{Statement: `DELETE FROM "orders" WHERE "customer" = 'ada' AND "id" = 1`}, collect); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("export of a write: %v", err)
+	}
+
 	list, err := d.Collections(ctx)
 	if err != nil || len(list) == 0 {
 		t.Fatalf("collections: %+v %v", list, err)

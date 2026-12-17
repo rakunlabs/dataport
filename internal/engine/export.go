@@ -28,17 +28,51 @@ type ExportRequest struct {
 	Data      bool
 	Timeout   time.Duration
 	// Query exports the rows of one reading statement instead of tables,
-	// as CSV or JSON.
+	// as CSV, JSON or NDJSON.
 	Query string
+	// MaxRows stops the export after this many rows in all; 0 writes every
+	// row. The file is still complete and well formed.
+	MaxRows int64
 }
 
 // ExportStats tells the log what an export wrote.
 type ExportStats struct {
 	Tables int
 	Rows   int64
+	// Truncated is set when MaxRows stopped the export early.
+	Truncated bool
 }
 
 var ErrBadExport = errors.New("invalid export")
+
+// errRowLimit stops a stream once the export wrote MaxRows rows.
+var errRowLimit = errors.New("export row limit reached")
+
+// takeRow counts a row, or tells that the limit was reached before it.
+func (st *ExportStats) takeRow(limit int64) error {
+	if limit > 0 && st.Rows >= limit {
+		st.Truncated = true
+
+		return errRowLimit
+	}
+
+	st.Rows++
+
+	return nil
+}
+
+// validFormat tells whether an export writes format; a query export writes
+// every one but sql.
+func validFormat(format string, query bool) bool {
+	switch format {
+	case "csv", "json", "ndjson":
+		return true
+	case "sql":
+		return !query
+	}
+
+	return false
+}
 
 const maxExportTables = 1000
 
@@ -90,7 +124,7 @@ func (m *Manager) Export(ctx context.Context, c *store.Connection, password stri
 		return nil, fmt.Errorf("%w: no table chosen", ErrBadExport)
 	case len(req.Tables) > maxExportTables:
 		return nil, fmt.Errorf("%w: at most %d tables at once", ErrBadExport, maxExportTables)
-	case req.Format != "csv" && req.Format != "json" && req.Format != "sql":
+	case !validFormat(req.Format, false):
 		return nil, fmt.Errorf("%w: unknown format %q", ErrBadExport, req.Format)
 	case req.Format == "sql" && !req.Structure && !req.Data:
 		return nil, fmt.Errorf("%w: choose the structure, the data or both", ErrBadExport)
@@ -112,18 +146,23 @@ func (m *Manager) Export(ctx context.Context, c *store.Connection, password stri
 		}
 
 		if len(req.Tables) == 1 {
-			return exportTable(ctx, d, conn, req.Schema, req.Tables[0], req.Format, bw, stats)
+			return exportTable(ctx, d, conn, req.Schema, req.Tables[0], req.Format, req.MaxRows, bw, stats)
 		}
 
 		zw := zip.NewWriter(bw)
 
 		for _, table := range req.Tables {
+			// Past the row limit the remaining tables would be empty files.
+			if stats.Truncated {
+				break
+			}
+
 			f, err := zw.Create(cmp.Or(safeFileName(table), "table") + "." + req.Format)
 			if err != nil {
 				return err
 			}
 
-			if err := exportTable(ctx, d, conn, req.Schema, table, req.Format, f, stats); err != nil {
+			if err := exportTable(ctx, d, conn, req.Schema, table, req.Format, req.MaxRows, f, stats); err != nil {
 				return fmt.Errorf("%s: %w", table, err)
 			}
 		}
@@ -134,16 +173,17 @@ func (m *Manager) Export(ctx context.Context, c *store.Connection, password stri
 	return stats, err
 }
 
-func exportTable(ctx context.Context, d Driver, conn *sql.Conn, schema, table, format string, w io.Writer, stats *ExportStats) error {
+func exportTable(ctx context.Context, d Driver, conn *sql.Conn, schema, table, format string, limit int64, w io.Writer, stats *ExportStats) error {
 	stats.Tables++
 
-	return exportRows(d, format, w, stats, func(columns func([]Column) error, fn RowFunc) error {
+	return exportRows(d, format, limit, w, stats, func(columns func([]Column) error, fn RowFunc) error {
 		return StreamTable(ctx, d, conn, schema, table, columns, fn)
 	})
 }
 
-// exportRows writes the rows a stream hands over as CSV or JSON.
-func exportRows(d Driver, format string, w io.Writer, stats *ExportStats, stream func(columns func([]Column) error, fn RowFunc) error) error {
+// exportRows writes the rows a stream hands over as CSV, a JSON array or
+// NDJSON, one object a line. It stops after limit rows in all, when set.
+func exportRows(d Driver, format string, limit int64, w io.Writer, stats *ExportStats, stream func(columns func([]Column) error, fn RowFunc) error) error {
 	var (
 		cols    []Column
 		binary  []bool
@@ -179,12 +219,18 @@ func exportRows(d Driver, format string, w io.Writer, stats *ExportStats, stream
 				keys[i], _ = json.Marshal(col.Name)
 			}
 
+			if format == "ndjson" {
+				return nil
+			}
+
 			_, err := io.WriteString(w, "[")
 
 			return err
 		}
 	}, func(row []any) error {
-		stats.Rows++
+		if err := stats.takeRow(limit); err != nil {
+			return err
+		}
 
 		if format == "csv" {
 			for i, v := range row {
@@ -196,9 +242,12 @@ func exportRows(d Driver, format string, w io.Writer, stats *ExportStats, stream
 
 		var b strings.Builder
 
-		if first {
+		switch {
+		case format == "ndjson":
+			b.WriteString("{")
+		case first:
 			b.WriteString("\n  {")
-		} else {
+		default:
 			b.WriteString(",\n  {")
 		}
 
@@ -222,18 +271,34 @@ func exportRows(d Driver, format string, w io.Writer, stats *ExportStats, stream
 
 		b.WriteString("}")
 
+		if format == "ndjson" {
+			b.WriteString("\n")
+		}
+
 		_, err := io.WriteString(w, b.String())
 
 		return err
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errRowLimit) {
 		return err
 	}
 
-	if format == "csv" {
+	switch {
+	case format == "csv":
+		// A stream that returned no columns wrote no header either.
+		if cw == nil {
+			return nil
+		}
+
 		cw.Flush()
 
 		return cw.Error()
+	case format == "ndjson":
+		return nil
+	case keys == nil:
+		_, err = io.WriteString(w, "[]\n")
+
+		return err
 	}
 
 	_, err = io.WriteString(w, "\n]\n")
@@ -262,10 +327,10 @@ func ExportableQuery(d Driver, query string) (string, error) {
 }
 
 // exportQuery runs one reading statement and writes every row it returns as
-// CSV or JSON, beyond the row cap of the workspace.
+// CSV, JSON or NDJSON, beyond the row cap of the workspace.
 func (m *Manager) exportQuery(ctx context.Context, c *store.Connection, password string, req ExportRequest, w io.Writer) (*ExportStats, error) {
 	format, query, timeout := req.Format, req.Query, req.Timeout
-	if format != "csv" && format != "json" {
+	if !validFormat(format, true) {
 		return nil, fmt.Errorf("%w: unknown format %q", ErrBadExport, format)
 	}
 
@@ -297,7 +362,7 @@ func (m *Manager) exportQuery(ctx context.Context, c *store.Connection, password
 			q = tx
 		}
 
-		return exportRows(d, format, bw, stats, func(columns func([]Column) error, fn RowFunc) error {
+		return exportRows(d, format, req.MaxRows, bw, stats, func(columns func([]Column) error, fn RowFunc) error {
 			return StreamQuery(ctx, q, stmt, columns, fn)
 		})
 	})
@@ -347,7 +412,7 @@ func exportSQL(ctx context.Context, d Driver, conn *sql.Conn, req ExportRequest,
 			}
 		}
 
-		if !req.Data {
+		if !req.Data || stats.Truncated {
 			continue
 		}
 
@@ -385,7 +450,9 @@ func exportSQL(ctx context.Context, d Driver, conn *sql.Conn, req ExportRequest,
 
 			return nil
 		}, func(row []any) error {
-			stats.Rows++
+			if err := stats.takeRow(req.MaxRows); err != nil {
+				return err
+			}
 
 			vals := make([]string, len(row))
 			for i, v := range row {
@@ -405,7 +472,7 @@ func exportSQL(ctx context.Context, d Driver, conn *sql.Conn, req ExportRequest,
 
 			return nil
 		})
-		if err != nil {
+		if err != nil && !errors.Is(err, errRowLimit) {
 			return fmt.Errorf("%s: %w", table, err)
 		}
 

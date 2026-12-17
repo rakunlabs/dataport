@@ -1,13 +1,16 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"mime"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -233,24 +236,75 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 
 	req.Timeout = s.runTimeout(g.Connection, nil)
 
-	name := engine.ExportFileName(req)
-	types := map[string]string{"csv": "text/csv; charset=utf-8", "json": "application/json", "sql": "application/sql; charset=utf-8"}
+	what := fmt.Sprintf("-- export %s of %s: %s", req.Format, orAll(req.Schema), strings.Join(req.Tables, ", "))
+
+	s.streamExport(w, r, exportRun{
+		user: currentUser(r), grant: g, password: password, req: req, name: engine.ExportFileName(req), what: what, source: "web",
+		fail: func(err error) { writeEngineError(w, r, err) },
+	})
+}
+
+// exportTypes are the content types of export files.
+var exportTypes = map[string]string{
+	"csv": "text/csv; charset=utf-8", "json": "application/json", "ndjson": "application/x-ndjson",
+	"sql": "application/sql; charset=utf-8", "zip": "application/zip",
+}
+
+// exportRun is one export to stream as a download.
+type exportRun struct {
+	user     *store.User
+	grant    *store.Grant
+	password string
+	req      engine.ExportRequest
+	// write replaces the SQL export of req, for databases that run none.
+	write func(ctx context.Context, w io.Writer) (*engine.ExportStats, error)
+	// name is the file name the download suggests; what the query log line.
+	name, what, source string
+	// fail answers an error before the first byte.
+	fail func(err error)
+	// gzip compresses the file on the way.
+	gzip bool
+}
+
+// streamExport writes an export as a download and logs it. The headers go
+// with the first byte, so an export that fails before writing anything
+// still answers with an error; one that fails later is cut short, which
+// the client sees as a failed download.
+func (s *Server) streamExport(w http.ResponseWriter, r *http.Request, run exportRun) *engine.ExportStats {
+	var zw *gzip.Writer
 
 	lw := &lazyWriter{w: w, headers: func(h http.Header) {
-		ct := types[req.Format]
-		if strings.HasSuffix(name, ".zip") {
-			ct = "application/zip"
-		}
+		ext := strings.TrimPrefix(path.Ext(run.name), ".")
 
-		h.Set("Content-Type", ct)
-		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+		h.Set("Content-Type", exportTypes[ext])
+		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": run.name}))
 		h.Set("Cache-Control", "no-store")
+
+		if run.gzip {
+			h.Set("Content-Encoding", "gzip")
+			h.Add("Vary", "Accept-Encoding")
+		}
 	}}
+	var out io.Writer = lw
+
+	if run.gzip {
+		zw = gzip.NewWriter(lw)
+		out = zw
+	}
+
+	if run.write == nil {
+		run.write = func(ctx context.Context, w io.Writer) (*engine.ExportStats, error) {
+			return s.engine.Export(ctx, run.grant.Connection, run.password, run.req, w)
+		}
+	}
 
 	start := time.Now()
-	stats, err := s.engine.Export(r.Context(), g.Connection, password, req, lw)
+	stats, err := run.write(r.Context(), out)
 
-	what := fmt.Sprintf("-- export %s of %s: %s", req.Format, orAll(req.Schema), strings.Join(req.Tables, ", "))
+	if err == nil && zw != nil {
+		err = zw.Close()
+	}
+
 	// A failed export is logged too, also when a replica that ran it could
 	// not report how far it got.
 	var rows int64
@@ -259,24 +313,25 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if stats != nil || err != nil {
-		s.log(r.Context(), currentUser(r), g.Connection, what, err, rows, time.Since(start).Milliseconds())
+		s.log(r.Context(), run.user, run.grant.Connection, run.what, err, rows, time.Since(start).Milliseconds(), run.source)
 	}
 
 	if err != nil {
 		if !lw.started {
-			writeEngineError(w, r, err)
+			run.fail(err)
 
-			return
+			return stats
 		}
 
-		// The file is cut short; the browser shows a failed download.
-		slog.Warn("export failed", "connection", g.Connection.ID, "error", err)
+		slog.Warn("export failed", "connection", run.grant.Connection.ID, "source", run.source, "error", err)
 		panic(http.ErrAbortHandler)
 	}
 
 	if !lw.started {
 		lw.Write(nil) //nolint:errcheck // An empty export still sends its headers.
 	}
+
+	return stats
 }
 
 // exportTicket is what a query export download carries, sealed, from the
@@ -376,41 +431,12 @@ func (s *Server) exportQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name := safeName(tk.Name) + "." + tk.Format
-	types := map[string]string{"csv": "text/csv; charset=utf-8", "json": "application/json"}
-
-	lw := &lazyWriter{w: w, headers: func(h http.Header) {
-		h.Set("Content-Type", types[tk.Format])
-		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-		h.Set("Cache-Control", "no-store")
-	}}
-
-	start := time.Now()
-	stats, err := s.engine.Export(r.Context(), g.Connection, password, engine.ExportRequest{
-		Format: tk.Format, Query: tk.SQL, Timeout: s.runTimeout(g.Connection, nil),
-	}, lw)
-
-	var rows int64
-	if stats != nil {
-		rows = stats.Rows
-	}
-
-	s.log(r.Context(), currentUser(r), g.Connection, fmt.Sprintf("-- export %s\n%s", tk.Format, engine.Redact(tk.SQL)), err, rows, time.Since(start).Milliseconds())
-
-	if err != nil {
-		if !lw.started {
-			writeEngineError(w, r, err)
-
-			return
-		}
-
-		slog.Warn("query export failed", "connection", g.Connection.ID, "error", err)
-		panic(http.ErrAbortHandler)
-	}
-
-	if !lw.started {
-		lw.Write(nil) //nolint:errcheck // An empty export still sends its headers.
-	}
+	s.streamExport(w, r, exportRun{
+		user: currentUser(r), grant: g, password: password,
+		req:  engine.ExportRequest{Format: tk.Format, Query: tk.SQL, Timeout: s.runTimeout(g.Connection, nil)},
+		name: safeName(tk.Name) + "." + tk.Format, what: fmt.Sprintf("-- export %s\n%s", tk.Format, engine.Redact(tk.SQL)), source: "web",
+		fail: func(err error) { writeEngineError(w, r, err) },
+	})
 }
 
 // safeName keeps letters, digits, dots and dashes of a file name.
