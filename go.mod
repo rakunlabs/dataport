@@ -18,14 +18,14 @@ require (
 	github.com/microsoft/go-mssqldb v1.12.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/oklog/ulid/v2 v2.1.2
-	github.com/rakunlabs/ada v0.5.4
-	github.com/rakunlabs/ada/handler/folder v0.5.4
-	github.com/rakunlabs/ada/middleware/auth v0.5.4
-	github.com/rakunlabs/ada/middleware/log v0.5.4
-	github.com/rakunlabs/ada/middleware/recover v0.5.4
-	github.com/rakunlabs/ada/middleware/requestid v0.5.4
-	github.com/rakunlabs/ada/middleware/server v0.5.4
-	github.com/rakunlabs/ada/middleware/telemetry v0.5.4
+	github.com/rakunlabs/ada v0.6.0
+	github.com/rakunlabs/ada/handler/folder v0.6.0
+	github.com/rakunlabs/ada/middleware/auth v0.6.0
+	github.com/rakunlabs/ada/middleware/log v0.6.0
+	github.com/rakunlabs/ada/middleware/recover v0.6.0
+	github.com/rakunlabs/ada/middleware/requestid v0.6.0
+	github.com/rakunlabs/ada/middleware/server v0.6.0
+	github.com/rakunlabs/ada/middleware/telemetry v0.6.0
 	github.com/rakunlabs/alan v0.5.0
 	github.com/rakunlabs/chu v0.5.4
 	github.com/rakunlabs/chu/loader/external/loaderawssecrets v0.0.0-20261120091206-402e5e0a5c94
