@@ -509,3 +509,70 @@ func TestLastAdminLockPostgres(t *testing.T) {
 		t.Fatalf("second demotion: %v", err)
 	}
 }
+
+// Exports read back over MCP keep their flags and chunks on every store.
+func TestMCPExports(t *testing.T) {
+	for name, s := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+
+			must := func(err error) {
+				t.Helper()
+
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			u := &User{Username: "ayse", PasswordHash: "h", Role: RoleUser}
+			must(s.CreateUser(ctx, u))
+
+			c := &Connection{Name: "Shop", DBType: "postgres", Host: "h"}
+			must(s.CreateConnection(ctx, c))
+
+			create := func(expires time.Time) *MCPExport {
+				e := &MCPExport{UserID: u.ID, TokenID: "t", ConnectionID: c.ID, Filename: "x.csv", Format: "csv", ChunkSize: 4, ExpiresAt: expires.UnixMilli()}
+				must(s.CreateMCPExport(ctx, e))
+
+				return e
+			}
+
+			e := create(time.Now().Add(time.Hour))
+
+			if _, _, err := s.LastMCPExportChunk(ctx, e.ID); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("no chunk yet: %v", err)
+			}
+
+			for i, d := range []string{"a", "b", "c"} {
+				must(s.AddMCPExportChunk(ctx, e.ID, i, d))
+			}
+
+			if seq, d, err := s.LastMCPExportChunk(ctx, e.ID); err != nil || seq != 2 || d != "c" {
+				t.Fatalf("last chunk %d %q %v", seq, d, err)
+			}
+
+			if got, err := s.MCPExportChunks(ctx, e.ID, 1, 1); err != nil || !slices.Equal(got, []string{"b"}) {
+				t.Fatalf("chunks %v %v", got, err)
+			}
+
+			must(s.FinishMCPExport(ctx, e.ID, 9, 3, true))
+
+			if got, err := s.GetMCPExport(ctx, u.ID, e.ID); err != nil || !got.Complete || !got.Truncated || got.Bytes != 9 || got.Rows != 3 {
+				t.Fatalf("finished %+v %v", got, err)
+			}
+
+			must(s.FailMCPExport(ctx, e.ID, "boom"))
+
+			if got, err := s.GetMCPExport(ctx, u.ID, e.ID); err != nil || got.Error != "boom" {
+				t.Fatalf("failed %+v %v", got, err)
+			}
+
+			old := create(time.Now().Add(-time.Hour))
+			must(s.AddMCPExportChunk(ctx, old.ID, 0, "a"))
+
+			if n, err := s.DeleteExpiredMCPExports(ctx); err != nil || n != 1 {
+				t.Fatalf("expired %d %v", n, err)
+			}
+		})
+	}
+}

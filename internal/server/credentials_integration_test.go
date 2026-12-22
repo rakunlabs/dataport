@@ -207,6 +207,7 @@ GRANT SELECT ON dp_cred_t TO dp_alice`})
 	created["username"] = "postgres"
 	created["password"] = "pw"
 	delete(created, "id")
+	delete(created, "owner_id")
 	delete(created, "has_password")
 	delete(created, "created_at")
 	delete(created, "updated_at")

@@ -79,8 +79,8 @@ type saveNotebookRequest struct {
 	Path     string            `json:"path"`
 	Document notebook.Document `json:"document"`
 	Version  int               `json:"version"`
-	// Private starts a new notebook shared with nobody, as agents create
-	// them; the owner shares it on purpose.
+	// Private starts a new notebook shared with nobody, when an agent asks
+	// for it.
 	Private bool `json:"-"`
 }
 

@@ -100,6 +100,21 @@ func (s *Store) MCPExportChunks(ctx context.Context, id string, seq, limit int) 
 	return out, rows.Err()
 }
 
+// LastMCPExportChunk returns the last chunk stored so far, or ErrNotFound.
+func (s *Store) LastMCPExportChunk(ctx context.Context, id string) (int, string, error) {
+	var (
+		seq  int
+		data string
+	)
+
+	err := s.queryRow(ctx, "SELECT seq, data FROM "+s.t("mcp_export_chunks")+" WHERE export_id = ? ORDER BY seq DESC LIMIT 1", id).Scan(&seq, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", ErrNotFound
+	}
+
+	return seq, data, err
+}
+
 // FailMCPExport keeps why an export failed and drops what it wrote.
 func (s *Store) FailMCPExport(ctx context.Context, id, msg string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {

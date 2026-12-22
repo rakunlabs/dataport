@@ -716,8 +716,8 @@ Who may use notebooks → Notebook visibility*:
   Sharing tab.
 - **Private**: owners share notebooks one by one. A new notebook still
   starts shared with everyone to edit, except one an agent creates through
-  MCP, which starts shared with nobody; its owner changes that under
-  **Sharing**.
+  MCP with `private: true`, which starts shared with nobody; its owner
+  changes that under **Sharing**.
 
 With private notebooks, the owner or an administrator can share with
 everyone, users or groups:
@@ -1186,7 +1186,9 @@ nothing. `max_bytes` ends a page before its rows pass a size, and
 A failed statement or notebook run is a tool error (`isError`), whose second
 text block is `{"error": …, "result": …}`. Answers name the dataport
 `instance` that gave them, so a client with several dataport servers can tell
-them apart. Notebooks an agent creates start shared with nobody.
+them apart. Notebooks an agent creates start shared with everyone, as
+those made in the workspace do; with `private: true` one starts shared with
+nobody, which is refused unless an administrator allows private notebooks.
 
 **Exports to files.** The reading tools return a capped page into the
 conversation. When the user wants the data itself, `dataport_export` writes

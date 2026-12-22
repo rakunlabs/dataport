@@ -204,9 +204,14 @@ func (s *Server) mcpExportRead(ctx context.Context, req *mcp.CallToolRequest, in
 		return nil, exportReadOut{}, err
 	}
 
+	// Turned off, files already made are not handed out either.
+	if !s.mcpCfg().ExportEnabled {
+		return nil, exportReadOut{}, errors.New("an administrator turned exports for agents off")
+	}
+
 	switch {
-	case in.Offset < 0:
-		return nil, exportReadOut{}, errors.New("offset cannot be negative")
+	case in.Offset < 0 || in.Offset > mcpExportReadCap:
+		return nil, exportReadOut{}, fmt.Errorf("offset must be between 0 and %d", mcpExportReadCap)
 	case in.Length < 0 || in.Length > mcpExportReadMax:
 		return nil, exportReadOut{}, fmt.Errorf("length must be between 1 and %d", mcpExportReadMax)
 	case in.Length == 0:
@@ -300,9 +305,9 @@ func (s *Server) readExportRange(ctx context.Context, e *store.MCPExport, offset
 
 	written := e.Bytes
 	if !e.Complete {
-		// While running, only whole chunks are stored; the count before
-		// first is not read, so report what is known from here.
-		written = int64(first)*size + int64(len(buf))
+		if written, err = s.exportWritten(ctx, e); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	skip := int(offset - int64(first)*size)
@@ -316,4 +321,24 @@ func (s *Server) readExportRange(ctx context.Context, e *store.MCPExport, offset
 	}
 
 	return buf, written, nil
+}
+
+// exportWritten is how many bytes of a running export are stored: every
+// chunk before the last one is full.
+func (s *Server) exportWritten(ctx context.Context, e *store.MCPExport) (int64, error) {
+	seq, data, err := s.store.LastMCPExportChunk(ctx, e.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, nil
+	}
+
+	if err != nil {
+		return 0, err
+	}
+
+	b, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return 0, err
+	}
+
+	return int64(seq)*int64(e.ChunkSize) + int64(len(b)), nil
 }

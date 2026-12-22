@@ -145,7 +145,7 @@ func TestODBCDialectGuess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer db.Close() //nolint:errcheck
 
 	if _, err := db.Exec(`CREATE TABLE iitables (table_owner TEXT, table_name TEXT, table_type TEXT, system_use TEXT);
 INSERT INTO iitables VALUES ('ingres  ', 'orders  ', 'T', 'U'), ('$ingres', 'iirelation', 'T', 'S')`); err != nil {

@@ -168,7 +168,19 @@ func fitBytes(r *mcpResult, maxBytes int) bool {
 // toShapedResult converts a result set for the model.
 func toShapedResult(rs *engine.ResultSet, shape mcpShape) mcpResult {
 	out := toMCPResult(rs, shape.cellChars)
-	fitBytes(&out, shape.maxBytes)
+
+	if fitBytes(&out, shape.maxBytes) {
+		// Only the cells of the rows kept count as cut.
+		out.CellsTruncated = 0
+
+		for _, row := range rs.Rows[:len(out.Rows)] {
+			for _, v := range row {
+				if _, cut := shortenCell(v, shape.cellChars); cut {
+					out.CellsTruncated++
+				}
+			}
+		}
+	}
 
 	return out
 }

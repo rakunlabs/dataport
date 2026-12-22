@@ -106,6 +106,7 @@ type saveNotebookIn struct {
 	Version    int            `json:"version,omitempty" jsonschema:"version from dataport_get_notebook; required when updating, so you never overwrite someone else's change"`
 	Cells      []mcpCell      `json:"cells" jsonschema:"every cell, in order; this replaces the whole document"`
 	Parameters []mcpParameter `json:"parameters,omitempty"`
+	Private    bool           `json:"private,omitempty" jsonschema:"new notebooks only: share it with nobody instead of everyone; refused where the administrator does not allow private notebooks"`
 }
 
 type runNotebookIn struct {
@@ -344,8 +345,8 @@ func (s *Server) registerNotebookWriteTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        mcpToolPrefix + "save_notebook",
 		Annotations: &mcp.ToolAnnotations{Title: "Create or update a notebook", DestructiveHint: &notDestructive, OpenWorldHint: &closed},
-		Description: "Create a notebook, or replace the saved draft of one you may edit. Send every cell in order. A new notebook is shared with nobody; " +
-			"share it with " + mcpToolPrefix + "share_notebook only when the user asks. Updates need the " +
+		Description: "Create a notebook, or replace the saved draft of one you may edit. Send every cell in order. A new notebook is shared with everyone who may use notebooks, to edit; " +
+			"set private when the user wants to keep it to themselves. Updates need the " +
 			"version from dataport_get_notebook and fail if someone saved since. Saving never changes a published endpoint until it is published again. " +
 			"In template cells bind every value with {{ param ... }}, never quoted or printed into the SQL; mugo functions shape values first, " +
 			"as in {{ .data.name | trim | upper | param }}.",
@@ -375,12 +376,24 @@ func (s *Server) registerNotebookWriteTools(server *mcp.Server) {
 			}
 		}
 
+		if in.Private {
+			if existing != nil {
+				return nil, mcpNotebook{}, errors.New("private is for new notebooks; change who may open this one with " + mcpToolPrefix + "share_notebook")
+			}
+
+			// Without the setting everyone could open it all the same.
+			if s.notebooksShared(ctx) {
+				return nil, mcpNotebook{}, errors.New("this dataport does not allow private notebooks: everyone who may use notebooks can open every notebook. " +
+					"Nothing was saved; ask the user whether to create it shared")
+			}
+		}
+
 		doc, err := s.fromMCPDocument(ctx, caller, existing, in.Cells, in.Parameters)
 		if err != nil {
 			return nil, mcpNotebook{}, err
 		}
 
-		n, err := s.storeNotebook(ctx, caller.user, existing, saveNotebookRequest{Name: in.Name, Path: in.Path, Document: doc, Version: in.Version, Private: true})
+		n, err := s.storeNotebook(ctx, caller.user, existing, saveNotebookRequest{Name: in.Name, Path: in.Path, Document: doc, Version: in.Version, Private: in.Private})
 		if err != nil {
 			return nil, mcpNotebook{}, mcpNotebookError(err)
 		}
@@ -412,7 +425,8 @@ func (s *Server) registerNotebookWriteTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        mcpToolPrefix + "share_notebook",
 		Annotations: &mcp.ToolAnnotations{Title: "Share a notebook", IdempotentHint: true, OpenWorldHint: &closed},
-		Description: "Set who may view, run or edit a notebook you own, by username, group name or everyone. This replaces the whole list; notebooks created by agents start shared with nobody. " +
+		Description: "Set who may view, run or edit a notebook you own, by username, group name or everyone. This replaces the whole list; new notebooks start shared with everyone to edit, unless created private. " +
+			"It only limits access where an administrator allows private notebooks; otherwise everyone who may use notebooks can open every notebook. " +
 			"Sharing never grants database access: people need their own grants to run it.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in shareNotebookIn) (*mcp.CallToolResult, shareNotebookOut, error) {
 		_, n, err := s.mcpNotebook(ctx, req, in.Notebook, "owner")

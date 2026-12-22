@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -163,7 +164,7 @@ func TestMCPPaging(t *testing.T) {
 		t.Fatalf("error result: %+v", res2)
 	}
 
-	// Notebooks page one cell at a time and are private when agents make them.
+	// Notebooks page one cell at a time and are shared like any other.
 	var nb mcpNotebook
 	if isErr, msg := call("dataport_save_notebook", map[string]any{
 		"name": "All", "path": "all", "cells": []map[string]any{{"path": "rows", "connection": "shop", "sql": query}},
@@ -171,8 +172,30 @@ func TestMCPPaging(t *testing.T) {
 		t.Fatal(msg)
 	}
 
-	if len(nb.SharedWith) != 0 {
-		t.Fatalf("a notebook an agent made is shared: %+v", nb.SharedWith)
+	if len(nb.SharedWith) != 1 || !nb.SharedWith[0].Everyone || nb.SharedWith[0].Permission != "edit" {
+		t.Fatalf("a new notebook is shared with everyone: %+v", nb.SharedWith)
+	}
+
+	// Private only where an admin allows it, and only for a new one.
+	secret := map[string]any{"name": "Mine", "path": "mine", "private": true, "cells": []map[string]any{{"path": "rows", "connection": "shop", "sql": query}}}
+	if isErr, msg := call("dataport_save_notebook", secret, &mcpNotebook{}); !isErr || !strings.Contains(msg, "does not allow private notebooks") {
+		t.Fatalf("private notebook where all are shared: %v %s", isErr, msg)
+	}
+
+	privateNotebooks(t, env)
+
+	var mine mcpNotebook
+	if isErr, msg := call("dataport_save_notebook", secret, &mine); isErr || len(mine.SharedWith) != 0 {
+		t.Fatalf("private notebook: %s %+v", msg, mine.SharedWith)
+	}
+
+	if n, err := env.st.GetNotebook(ctx, env.bob, "mine", true); err == nil && n.Permission != "" {
+		t.Fatalf("bob opens a private notebook: %q", n.Permission)
+	}
+
+	secret["notebook"], secret["version"] = "mine", mine.Version
+	if isErr, msg := call("dataport_save_notebook", secret, &mcpNotebook{}); !isErr || !strings.Contains(msg, "new notebooks") {
+		t.Fatalf("private on an update: %v %s", isErr, msg)
 	}
 
 	var nbIDs []float64
@@ -325,5 +348,147 @@ func TestMCPExportRead(t *testing.T) {
 
 	if !strings.Contains(msg, "nope") {
 		t.Fatalf("failed export: %q", msg)
+	}
+}
+
+// Cells cut in rows that max_bytes dropped are not in the page, so they do
+// not count as cut.
+func TestShapedResultCountsReturnedCells(t *testing.T) {
+	long := strings.Repeat("x", 50)
+	rs := &engine.ResultSet{Kind: "rows", Columns: []engine.Column{{Name: "v"}}, Rows: [][]any{{long}, {long}, {long}}}
+
+	r := toShapedResult(rs, mcpShape{cellChars: 10, maxBytes: 1})
+	if len(r.Rows) != 1 || r.RowCount != 1 || !r.Truncated || r.CellsTruncated != 1 {
+		t.Fatalf("page: %+v", r)
+	}
+}
+
+// A cursor pages one reading cell: a production write elsewhere in the
+// notebook neither runs it twice nor asks the user anything.
+func TestMCPNotebookCursorWithProductionWrite(t *testing.T) {
+	ctx := context.Background()
+	env := newMCPEnv(t, "")
+
+	raw, h, err := auth.NewAccessToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := env.st.CreateAccessToken(ctx, &store.AccessToken{UserID: env.alice.ID, Name: "t", TokenHash: h}); err != nil {
+		t.Fatal(err)
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, &mcp.ClientOptions{
+		ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			t.Error("the user was asked to confirm a read")
+
+			return &mcp.ElicitResult{Action: "decline"}, nil
+		},
+	})
+
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   env.httpSrv.URL + "/mcp",
+		HTTPClient: &http.Client{Transport: bearer{token: raw, next: http.DefaultTransport}},
+		MaxRetries: -1,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	call := func(name string, args map[string]any, out any) {
+		t.Helper()
+
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if res.IsError {
+			t.Fatalf("%s: %s", name, res.Content[0].(*mcp.TextContent).Text)
+		}
+
+		data, _ := json.Marshal(res.StructuredContent)
+		if err := json.Unmarshal(data, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	call("dataport_save_notebook", map[string]any{"name": "Mixed", "path": "mixed", "cells": []map[string]any{
+		{"path": "rows", "connection": "shop", "sql": "select id from customers order by id"},
+		{"path": "fix", "connection": "shop-prod", "sql": "update customers set name = 'b' where id = 2", "write": true},
+	}}, &mcpNotebook{})
+
+	var first, second runNotebookOut
+	call("dataport_run_notebook", map[string]any{"notebook": "mixed", "cell": "rows", "max_rows": 1}, &first)
+
+	cursor := first.Cells[0].Results[0].NextCursor
+	if cursor == "" {
+		t.Fatalf("no cursor: %+v", first)
+	}
+
+	call("dataport_run_notebook", map[string]any{"notebook": "mixed", "max_rows": 1, "cursor": cursor}, &second)
+
+	if len(second.Cells) != 1 || second.Cells[0].Results[0].Rows[0][0] != float64(2) {
+		t.Fatalf("second page: %+v", second)
+	}
+
+	var runs notebookRunsOut
+	call("dataport_notebook_runs", map[string]any{"notebook": "mixed"}, &runs)
+
+	if len(runs.Runs) != 2 {
+		t.Fatalf("two calls made %d runs: %+v", len(runs.Runs), runs.Runs)
+	}
+}
+
+// Reading an export follows the server settings and reports what is stored.
+func TestMCPExportReadLimits(t *testing.T) {
+	ctx := context.Background()
+	env := newMCPEnv(t, "")
+
+	setExport := func(on bool) {
+		env.srv.settingsMu.Lock()
+		env.srv.cfg.MCP.ExportEnabled = on
+		env.srv.settingsMu.Unlock()
+	}
+	setExport(true)
+
+	exp := newExportClient(t, env)
+
+	// An export still being written, three chunks of 4 bytes and one of 1.
+	e := &store.MCPExport{
+		UserID: env.alice.ID, TokenID: exp.token.ID, ConnectionID: shopConnection(t, env).ID,
+		Filename: "x.csv", Format: "csv", ChunkSize: 4, ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+	}
+	if err := env.st.CreateMCPExport(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+
+	if r, msg := exp.read(map[string]any{"export_id": e.ID}); msg != "" || r.Size != 0 || r.Status != "running" || r.EOF {
+		t.Fatalf("empty read: %s %+v", msg, r)
+	}
+
+	for i, data := range []string{"YWJjZA==", "ZWZnaA==", "aWprbA==", "bQ=="} {
+		if err := env.st.AddMCPExportChunk(ctx, e.ID, i, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, offset := range []int64{0, 8, 1000} {
+		r, msg := exp.read(map[string]any{"export_id": e.ID, "offset": offset, "length": 2})
+		if msg != "" || r.Size != 13 || r.NextOffset != offset+int64(r.Length) {
+			t.Fatalf("running read at %d: %s %+v", offset, msg, r)
+		}
+	}
+
+	if _, msg := exp.read(map[string]any{"export_id": e.ID, "offset": int64(math.MaxInt64)}); !strings.Contains(msg, "offset") {
+		t.Fatalf("offset past any file: %q", msg)
+	}
+
+	// Turned off, files already made are not handed out either.
+	setExport(false)
+
+	if _, msg := exp.read(map[string]any{"export_id": e.ID}); !strings.Contains(msg, "turned exports for agents off") {
+		t.Fatalf("read with exports off: %q", msg)
 	}
 }

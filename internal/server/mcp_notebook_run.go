@@ -93,7 +93,7 @@ func (s *Server) mcpRunNotebook(ctx context.Context, req *mcp.CallToolRequest, i
 	// values. A preview renders them without running any write; the real
 	// run then only proceeds for the same SQL and values.
 	if !in.Preview && !policy.readOnly && !policy.noProductionWrites {
-		prod, err := s.planWritesProduction(ctx, caller.user, doc, in.Cell, policy)
+		prod, err := s.planWritesProduction(ctx, caller.user, doc, run.Cell, policy)
 		if err != nil {
 			return nil, runNotebookOut{}, mcpNotebookError(err)
 		}
