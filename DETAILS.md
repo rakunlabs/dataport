@@ -715,7 +715,8 @@ Who may use notebooks → Notebook visibility*:
 - **Shared** (default): no one keeps a notebook to themselves; there is no
   Sharing tab.
 - **Private**: owners share notebooks one by one. A new notebook still
-  starts shared with everyone to edit; its owner narrows that under
+  starts shared with everyone to edit, except one an agent creates through
+  MCP, which starts shared with nobody; its owner changes that under
   **Sharing**.
 
 With private notebooks, the owner or an administrator can share with
@@ -1171,6 +1172,22 @@ definition, row estimates and the columns of related tables),
 schema), `dataport_query` (read-only, rolled back), `dataport_export` and
 `dataport_execute` (only for tokens that may write).
 
+**Pages and errors.** `dataport_query` and `dataport_run_notebook` return at
+most *rows per statement* rows per statement and say so as `row_limit`; a
+`max_rows` above it is lowered to it. A cut result has `truncated` and a
+`next_cursor`: the same call with `cursor` returns the rows after it, by
+running the statement (or the notebook cell with its dependencies) again and
+skipping the rows already returned, so paged SQL needs an `ORDER BY`. A
+cursor is sealed with the secret key, works on every replica of the same
+dataport for six hours and only with the same user, connection or notebook
+cell and SQL or inputs; notebook cells page only when the plan writes
+nothing. `max_bytes` ends a page before its rows pass a size, and
+`max_cell_chars` changes where long values are cut (`-1` keeps them whole).
+A failed statement or notebook run is a tool error (`isError`), whose second
+text block is `{"error": …, "result": …}`. Answers name the dataport
+`instance` that gave them, so a client with several dataport servers can tell
+them apart. Notebooks an agent creates start shared with nobody.
+
 **Exports to files.** The reading tools return a capped page into the
 conversation. When the user wants the data itself, `dataport_export` writes
 all of it to a file on the user's machine, as CSV, JSON or NDJSON (one object
@@ -1204,12 +1221,25 @@ database into the download, gzip-compressed on the way, and are never stored
 on the server. The link needs no token but:
 
 - opens **once**, on any replica, and expires after 10 minutes; only a hash of
-  it is stored, so a link seen later, such as in a proxy log, is useless;
+  it is stored, so a link seen later, such as in a proxy log, is useless.
+  A link opened on another dataport (another store) answers 404 "this
+  dataport instance did not make this download link" rather than 410;
 - is checked again when it opens: the user, the token (revoked or expired),
   the grant, the connection's visibility to agents and the user's MCP access;
 - runs the read in a read-only transaction on SQL databases, like
   `dataport_query`;
 - is written to the query log with source `mcp` and the number of rows.
+
+**Reading an export through MCP.** An agent that cannot reach the link's
+address, such as one in a sandbox that resolves only the MCP server, exports
+with `delivery: "mcp"`. The export then runs in the background into the
+store, in chunks of 256 KiB, up to 512 MiB, and `dataport_export` returns an
+`export_id`. The agent reads the file with `dataport_export_read`
+(`export_id`, `offset`, `length` up to 1 MiB, optionally `gzip`), base64
+encoded, from `next_offset` until `eof`; while `status` is `running` the
+file is still being written. Any replica answers; the file is kept for an
+hour, only for its user, and the grant is checked again on every read. A
+failed export answers the reason on the next read.
 
 Links are built on the external URL when one is set, otherwise on the address
 the agent reached dataport at. Under *Settings → Server* administrators can

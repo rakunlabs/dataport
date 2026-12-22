@@ -44,6 +44,9 @@ type exportIn struct {
 	Format   string `json:"format" jsonschema:"csv, json (an array of objects), ndjson (one object a line) or, for SQL tables, sql (INSERT statements)"`
 	Filename string `json:"filename,omitempty" jsonschema:"file name to save as, without a directory; the extension is added"`
 	MaxRows  int64  `json:"max_rows,omitempty" jsonschema:"stop after this many rows, documents or keys; omit for all of them"`
+	// Delivery is link (a one-time download link) or mcp (the file is kept
+	// to be read back with dataport_export_read).
+	Delivery string `json:"delivery,omitempty" jsonschema:"link (default): a one-time download link; mcp: read the file back in pieces with dataport_export_read over this connection, for when the link's address cannot be reached"`
 
 	// SQL connections.
 	SQL       string   `json:"sql,omitempty" jsonschema:"SQL connections: one reading statement whose rows to export; or give tables"`
@@ -67,12 +70,14 @@ type exportIn struct {
 }
 
 type exportOut struct {
+	Instance   string    `json:"instance,omitempty" jsonschema:"the dataport instance that made the link; only it serves the link"`
 	Connection string    `json:"connection"`
 	Format     string    `json:"format"`
 	Filename   string    `json:"filename"`
-	URL        string    `json:"url"`
-	Method     string    `json:"method"`
-	Command    string    `json:"command"`
+	URL        string    `json:"url,omitempty"`
+	Method     string    `json:"method,omitempty"`
+	Command    string    `json:"command,omitempty"`
+	ExportID   string    `json:"export_id,omitempty" jsonschema:"with delivery mcp: pass to dataport_export_read"`
 	ExpiresAt  time.Time `json:"expires_at"`
 	// MaxRows is the most rows the file holds; 0 is every row.
 	MaxRows int64  `json:"max_rows,omitempty"`
@@ -108,7 +113,8 @@ func (s *Server) registerExportTool(server *mcp.Server) {
 			"statement, or whole tables, also as SQL INSERT statements. On document connections: every document of a collection a filter " +
 			"or a MongoDB pipeline matches, or of a DynamoDB SELECT. On key-value connections: every key a pattern matches, with its value. " +
 			"Use it when the user wants a result saved or the full data rather than a look at it; it has no row cap, unlike the reading " +
-			"tools. It returns a one-time link and a curl command that downloads the file; the data never passes through the conversation.",
+			"tools. It returns a one-time link and a curl command that downloads the file; the data never passes through the conversation. " +
+			"Where that link cannot be reached, as in a sandbox, use delivery mcp and read the file in pieces with " + mcpToolPrefix + "export_read.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in exportIn) (*mcp.CallToolResult, exportOut, error) {
 		return s.mcpExport(ctx, req, in)
 	})
@@ -122,8 +128,11 @@ func (s *Server) mcpExport(ctx context.Context, req *mcp.CallToolRequest, in exp
 
 	in.Format = strings.ToLower(strings.TrimSpace(in.Format))
 	in.SQL = strings.TrimSpace(in.SQL)
+	in.Delivery = strings.ToLower(cmpOr(strings.TrimSpace(in.Delivery), "link"))
 
 	switch {
+	case in.Delivery != "link" && in.Delivery != "mcp":
+		return nil, exportOut{}, errors.New("delivery must be link or mcp")
 	case in.Format != "csv" && in.Format != "json" && in.Format != "ndjson" && in.Format != "sql":
 		return nil, exportOut{}, errors.New("format must be csv, json, ndjson or sql")
 	case in.MaxRows < 0:
@@ -135,8 +144,8 @@ func (s *Server) mcpExport(ctx context.Context, req *mcp.CallToolRequest, in exp
 		return nil, exportOut{}, err
 	}
 
-	if caller.base == "" {
-		return nil, exportOut{}, errors.New("exports need the HTTP endpoint")
+	if caller.base == "" && in.Delivery == "link" {
+		return nil, exportOut{}, errors.New("download links need the HTTP endpoint; use delivery mcp")
 	}
 
 	x := mcpExportRequest{Kind: engine.KindOf(g.Connection.DBType), Format: in.Format, MaxRows: exportLimit(in.MaxRows, cfg.ExportMaxRows)}
@@ -164,6 +173,23 @@ func (s *Server) mcpExport(ctx context.Context, req *mcp.CallToolRequest, in exp
 
 	x.Filename = exportFilename(in.Filename, x)
 
+	if in.Delivery == "mcp" {
+		e, err := s.startExportForRead(ctx, caller, g, password, x)
+		if err != nil {
+			return nil, exportOut{}, err
+		}
+
+		slog.InfoContext(ctx, "mcp export for read", "user", caller.user.Username, "connection", g.Connection.Name, "kind", x.Kind, "format", x.Format)
+
+		return nil, exportOut{
+			Instance: instanceName(caller.base), Connection: g.Connection.Name, Format: x.Format, Filename: x.Filename,
+			ExportID: e.ID, ExpiresAt: time.UnixMilli(e.ExpiresAt).UTC(), MaxRows: x.MaxRows,
+			Note: "The export runs now. Read the file with " + mcpToolPrefix + "export_read from offset 0, then from next_offset until eof; " +
+				"decode data from base64 and append the pieces in order. While status is running, read again shortly. " +
+				"The file is kept until expires_at.",
+		}, nil
+	}
+
 	link, expires, err := s.createMCPDownload(ctx, caller, g, x)
 	if err != nil {
 		return nil, exportOut{}, err
@@ -172,6 +198,7 @@ func (s *Server) mcpExport(ctx context.Context, req *mcp.CallToolRequest, in exp
 	partial := shellQuote(x.Filename + ".part")
 
 	out := exportOut{
+		Instance:   instanceName(caller.base),
 		Connection: g.Connection.Name,
 		Format:     x.Format,
 		Filename:   x.Filename,
@@ -183,6 +210,7 @@ func (s *Server) mcpExport(ctx context.Context, req *mcp.CallToolRequest, in exp
 		Note: "Run the command on the user's machine, in the directory they want the file in; the file is complete once it has its name. " +
 			"If curl fails, delete " + x.Filename + ".part; when it failed at once, that file holds the reason. " +
 			"If you cannot run commands, give the user the link to open in their browser and do not open it yourself. " +
+			"If the link's address cannot be reached from where you run, export again with delivery mcp and read the file with " + mcpToolPrefix + "export_read. " +
 			"The link works once and expires at expires_at: it is a secret until then, so do not post it anywhere else. " +
 			"For another try, call " + mcpToolPrefix + "export again.",
 	}
@@ -432,7 +460,13 @@ func (s *Server) createMCPDownload(ctx context.Context, caller *mcpCaller, g *st
 		return "", time.Time{}, err
 	}
 
-	key := base64.RawURLEncoding.EncodeToString(secret)
+	tag, err := s.instanceTag(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+
+	// The tag tells another dataport instance the link is not its own.
+	key := tag + "." + base64.RawURLEncoding.EncodeToString(secret)
 	expires := time.Now().Add(mcpExportTTL).UTC().Truncate(time.Second)
 
 	if err := s.store.CreateMCPDownload(ctx, &store.MCPDownload{
@@ -482,6 +516,14 @@ func (s *Server) mcpDownload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if t, _, ok := strings.Cut(key, "."); ok {
+			if own, err := s.instanceTag(r.Context()); err == nil && t != own {
+				fail(http.StatusNotFound, "this dataport instance did not make this download link: open it at the address the export returned")
+
+				return
+			}
+		}
+
 		fail(http.StatusGone, "this download link was used already or has expired: ask the agent for a new one")
 
 		return
@@ -521,6 +563,15 @@ func (s *Server) mcpDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	run, _ := s.mcpExportRun(caller, g, password, x)
+	run.gzip = !strings.HasSuffix(x.Filename, ".zip") && acceptsGzip(r)
+	run.fail = func(err error) { fail(http.StatusUnprocessableEntity, mcpEngineError(err).Error()) }
+
+	s.streamExport(w, r, run)
+}
+
+// mcpExportRun is what an export runs, for a download link or an upload.
+func (s *Server) mcpExportRun(caller *mcpCaller, g *store.Grant, password string, x mcpExportRequest) (exportRun, time.Duration) {
 	timeout := s.timeout(g.Connection)
 	if t := s.mcpCfg().ExportTimeout; t > 0 {
 		timeout = s.capTimeout(t)
@@ -531,9 +582,6 @@ func (s *Server) mcpDownload(w http.ResponseWriter, r *http.Request) {
 
 	run := exportRun{
 		user: caller.user, grant: g, password: password, name: x.Filename, source: "mcp",
-		// A zip is compressed already.
-		gzip: !strings.HasSuffix(x.Filename, ".zip") && acceptsGzip(r),
-		fail: func(err error) { fail(http.StatusUnprocessableEntity, mcpEngineError(err).Error()) },
 	}
 
 	switch {
@@ -557,7 +605,7 @@ func (s *Server) mcpDownload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.streamExport(w, r, run)
+	return run, timeout
 }
 
 // withTimeout bounds an export of a database that runs no SQL, as the

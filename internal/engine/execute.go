@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -271,7 +272,7 @@ func (m *Manager) Execute(ctx context.Context, c *store.Connection, password str
 		failed := false
 
 		for _, stmt := range stmts {
-			rs := m.runStatement(ctx, d, argumentRunner{Runner: conn, args: req.Args}, stmt, req.MaxRows)
+			rs := m.runStatement(ctx, d, argumentRunner{Runner: conn, args: req.Args}, stmt, req.MaxRows, req.Skip)
 			result.Results = append(result.Results, rs)
 
 			if rs.Error != "" {
@@ -301,7 +302,7 @@ func (m *Manager) Execute(ctx context.Context, c *store.Connection, password str
 	failed := false
 
 	for _, stmt := range stmts {
-		rs := m.runStatement(ctx, d, argumentRunner{Runner: tx, args: req.Args}, stmt, req.MaxRows)
+		rs := m.runStatement(ctx, d, argumentRunner{Runner: tx, args: req.Args}, stmt, req.MaxRows, req.Skip)
 		result.Results = append(result.Results, rs)
 
 		if rs.Error != "" {
@@ -339,7 +340,7 @@ func (r argumentRunner) ExecContext(ctx context.Context, q string, args ...any) 
 // Placeholder returns a bound parameter marker of the target dialect.
 func Placeholder(d Driver, n int) string { return placeholder(d, n) }
 
-func (m *Manager) runStatement(ctx context.Context, d Driver, tx Runner, stmt string, maxRows int) *ResultSet {
+func (m *Manager) runStatement(ctx context.Context, d Driver, tx Runner, stmt string, maxRows, skip int) *ResultSet {
 	start := time.Now()
 	kw := FirstKeyword(stmt, d.Dialect())
 
@@ -349,7 +350,10 @@ func (m *Manager) runStatement(ctx context.Context, d Driver, tx Runner, stmt st
 	)
 
 	if returnsRows(stmt, kw) {
-		rs, err = d.Query(ctx, tx, stmt, maxRows)
+		rs, err = d.Query(ctx, tx, stmt, skipped(maxRows, skip))
+		if rs != nil && skip > 0 {
+			rs.Rows = rs.Rows[min(skip, len(rs.Rows)):]
+		}
 	} else {
 		var res sql.Result
 
@@ -373,6 +377,19 @@ func (m *Manager) runStatement(ctx context.Context, d Driver, tx Runner, stmt st
 	}
 
 	return rs
+}
+
+// skipped is the rows to read for maxRows after skip, without overflowing.
+func skipped(maxRows, skip int) int {
+	if skip <= 0 {
+		return maxRows
+	}
+
+	if maxRows > math.MaxInt32-skip {
+		return math.MaxInt32
+	}
+
+	return maxRows + skip
 }
 
 // withTimeout limits a run to d; zero or less means no time limit, and the

@@ -161,6 +161,7 @@ func (s *Server) newMCPServer(caller *mcpCaller) *mcp.Server {
 	// Exports hand out links, which need the address the caller reached.
 	if caller.base != "" && s.mcpCfg().ExportEnabled {
 		s.registerExportTool(server)
+		s.registerExportReadTool(server)
 	}
 
 	if mcpAdmin(caller) && !s.docsOff() {
@@ -201,8 +202,10 @@ func mcpInstructions(cfg config.MCP, readOnly, notebooks bool) string {
 	b.WriteString("Rules:\n")
 	b.WriteString("- Never invent table or column names; inspect the schema first.\n")
 	b.WriteString("- Write SQL in the dialect of the connection's db_type.\n")
-	fmt.Fprintf(&b, "- Results are capped at %d rows per statement and long values are shortened. ", cfg.MaxRows)
-	b.WriteString("If truncated is true you see part of the result: narrow it with WHERE, LIMIT or aggregates.\n")
+	fmt.Fprintf(&b, "- A page holds at most %d rows per statement (row_limit) and long values are shortened (max_cell_chars; -1 keeps them whole). ", cfg.MaxRows)
+	b.WriteString("If truncated is true you see part of the result: narrow it with WHERE or aggregates, or send the same call again with cursor set to next_cursor for the next rows. ")
+	b.WriteString("Give paged queries an ORDER BY, as each page runs the statement again. max_bytes keeps a page under a size.\n")
+	b.WriteString("- A failed statement comes back as a tool error (isError), never as a normal result.\n")
 	b.WriteString("- Each call runs in one transaction managed by dataport; BEGIN, COMMIT and ROLLBACK are refused.\n")
 	b.WriteString("- When the user wants a whole result or table as a file (CSV, JSON, NDJSON, SQL), use " + mcpToolPrefix + "export when it is offered: " +
 		"it writes every row to a file on the user's machine instead of into the conversation.\n")

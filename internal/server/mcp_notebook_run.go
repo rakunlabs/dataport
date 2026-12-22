@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -35,10 +36,56 @@ func (s *Server) mcpRunNotebook(ctx context.Context, req *mcp.CallToolRequest, i
 		return nil, runNotebookOut{}, errors.New("preview cannot run in the background")
 	}
 
+	if in.MaxRows < 0 {
+		return nil, runNotebookOut{}, errors.New("max_rows cannot be negative")
+	}
+
+	shape, err := s.shape(in.MaxCellChars, in.MaxBytes)
+	if err != nil {
+		return nil, runNotebookOut{}, err
+	}
+
 	run := notebookRunRequest{Version: version, Cell: in.Cell, Data: in.Inputs, Preview: in.Preview, Background: in.Background}
 	if run.Data == nil {
 		run.Data = map[string]any{}
 	}
+
+	inputs, _ := json.Marshal(run.Data)
+	page := notebookPage{
+		want:  mcpCursor{Kind: "notebook", User: caller.user.ID, Notebook: n.ID, Hash: hashOf(strconv.Itoa(version), strconv.FormatBool(in.Published), string(inputs))},
+		shape: shape, maxRows: in.MaxRows, base: caller.base,
+	}
+
+	// The next page runs the cell again, with its dependencies, and skips
+	// the rows already returned. Only reading plans are run again.
+	if in.Cursor != "" {
+		if in.Preview || in.Background {
+			return nil, runNotebookOut{}, errors.New("a cursor pages a foreground run; leave preview and background out")
+		}
+
+		c, err := s.readCursor(in.Cursor, "notebook", caller.user.ID)
+		if err != nil {
+			return nil, runNotebookOut{}, err
+		}
+
+		page.want.Cell = c.Cell
+		if in.Cell != "" && in.Cell != c.Cell {
+			return nil, runNotebookOut{}, fmt.Errorf("this cursor pages cell %q; pass that cell or none", c.Cell)
+		}
+
+		if _, err := s.openCursor(in.Cursor, page.want); err != nil {
+			return nil, runNotebookOut{}, err
+		}
+
+		if !readingPlan(doc, c.Cell) {
+			return nil, runNotebookOut{}, errors.New("cell " + c.Cell + " or a dependency writes; it cannot be paged by running it again")
+		}
+
+		run.Cell, page.cell, page.offset = c.Cell, c.Cell, c.Offset
+		run.Skip = map[string]int{c.Cell: c.Offset}
+	}
+
+	page.reading = readingPlan(doc, run.Cell)
 
 	policy := runPolicy{caller: caller, readOnly: caller.token.ReadOnly, noProductionWrites: !canElicit(req), source: "mcp"}
 
@@ -61,7 +108,7 @@ func (s *Server) mcpRunNotebook(ctx context.Context, req *mcp.CallToolRequest, i
 			}
 
 			if out.Status != "preview" {
-				res, mout := s.mcpRunResult(n, out, in.MaxRows)
+				res, mout := s.mcpRunResult(n, out, page)
 
 				return res, mout, nil
 			}
@@ -78,10 +125,10 @@ func (s *Server) mcpRunNotebook(ctx context.Context, req *mcp.CallToolRequest, i
 	}
 
 	if out == nil {
-		return nil, runNotebookOut{RunID: record.ID, Notebook: n.Path, Status: "running", Cells: []mcpCellRun{}}, nil
+		return nil, runNotebookOut{Instance: instanceName(caller.base), RunID: record.ID, Notebook: n.Path, Status: "running", Cells: []mcpCellRun{}}, nil
 	}
 
-	res, mout := s.mcpRunResult(n, out, in.MaxRows)
+	res, mout := s.mcpRunResult(n, out, page)
 
 	return res, mout, nil
 }
@@ -164,27 +211,76 @@ func (s *Server) confirmNotebookWrites(ctx context.Context, req *mcp.CallToolReq
 	return confirmations, nil
 }
 
-func (s *Server) mcpRunResult(n *store.Notebook, out *notebookResult, maxRows int) (*mcp.CallToolResult, runNotebookOut) {
-	rows := s.mcpCfg().MaxRows
-	if maxRows > 0 && (rows <= 0 || maxRows < rows) {
-		rows = maxRows
+// notebookPage is how a run's rows go back: their shape, the cursor that
+// pages them and, for a page after the first, the cell paged.
+type notebookPage struct {
+	want    mcpCursor
+	shape   mcpShape
+	maxRows int
+	base    string
+	// cell and offset are set on a page after the first.
+	cell   string
+	offset int
+	// reading is set when the plan run writes nothing, so it may run again.
+	reading bool
+}
+
+// readingPlan reports whether running cell (or every cell) writes nothing.
+func readingPlan(doc notebook.Document, cell string) bool {
+	plan, err := doc.Plan(cell, true)
+	if err != nil {
+		return false
 	}
 
-	mout := runNotebookOut{RunID: out.ID, Notebook: n.Path, Status: out.Status, Error: out.Error, DurationMS: out.DurationMS, Cells: []mcpCellRun{}}
+	for _, c := range plan {
+		if c.Write || c.Transfer != nil {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (s *Server) mcpRunResult(n *store.Notebook, out *notebookResult, page notebookPage) (*mcp.CallToolResult, runNotebookOut) {
+	rows := s.mcpRowLimit(page.maxRows)
+
+	mout := runNotebookOut{
+		Instance: instanceName(page.base), RunID: out.ID, Notebook: n.Path, Status: out.Status, Error: out.Error, DurationMS: out.DurationMS,
+		Cells: []mcpCellRun{}, RowLimit: rows,
+	}
 
 	for _, c := range out.Cells {
+		// A later page returns the paged cell; its dependencies ran again
+		// only to feed it.
+		if page.cell != "" && c.Path != page.cell {
+			continue
+		}
+
 		cr := mcpCellRun{Path: c.Path, Status: c.Status, Error: c.Error, DurationMS: c.DurationMS, SQL: c.SQL, Args: c.Args}
 
 		if c.Result != nil {
 			cr.Committed = c.Result.Committed
 
+			pageable := rowResults(c.Result.Results) == 1 && page.reading && out.Status == "completed"
+
 			for _, rs := range c.Result.Results {
 				capped := *rs
-				if rows > 0 && len(capped.Rows) > rows {
+				if len(capped.Rows) > rows {
 					capped.Rows, capped.Truncated = capped.Rows[:rows], true
 				}
 
-				cr.Results = append(cr.Results, toMCPResult(&capped, s.mcpCfg().MaxCellChars))
+				r := toShapedResult(&capped, page.shape)
+				if c.Path == page.cell {
+					r.Offset = page.offset
+				}
+
+				if r.Truncated && rs.Error == "" && pageable {
+					cur := page.want
+					cur.Cell, cur.Offset = c.Path, r.Offset+len(r.Rows)
+					r.NextCursor, _ = s.sealCursor(cur)
+				}
+
+				cr.Results = append(cr.Results, r)
 			}
 		}
 
@@ -198,7 +294,7 @@ func (s *Server) mcpRunResult(n *store.Notebook, out *notebookResult, maxRows in
 			msg += ": " + out.Error
 		}
 
-		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: msg}}}, mout
+		return mcpToolError(mout, msg), mout
 	}
 
 	return nil, mout

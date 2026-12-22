@@ -201,7 +201,7 @@ func (s *Server) executeNotebook(ctx context.Context, user *store.User, n *store
 					return errors.New("UPDATE or DELETE without WHERE changes every row; confirm the exact SQL before running this cell")
 				}
 			}
-			result, err = s.execute(ctx, fresh, g, password, execInput{SQL: sql, Args: args, QueryID: run.ID + ":" + cell.ID, Confirm: cell.Write, ReadOnly: !cell.Write, Rows: cell.MaxRows, MaxRows: 10000, TimeoutSec: cell.TimeoutSec, Source: run.Source})
+			result, err = s.execute(ctx, fresh, g, password, execInput{SQL: sql, Args: args, QueryID: run.ID + ":" + cell.ID, Confirm: cell.Write, ReadOnly: !cell.Write, Rows: cell.MaxRows, MaxRows: 10000, Skip: req.Skip[cell.Path], TimeoutSec: cell.TimeoutSec, Source: run.Source})
 			if err != nil {
 				return err
 			}

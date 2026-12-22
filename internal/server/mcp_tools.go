@@ -33,6 +33,9 @@ type mcpConnection struct {
 }
 
 type listConnectionsOut struct {
+	// Instance names the dataport the answer came from, so a client with
+	// several dataport servers can tell them apart.
+	Instance    string          `json:"instance,omitempty" jsonschema:"the dataport instance that answered"`
 	Connections []mcpConnection `json:"connections"`
 }
 
@@ -126,8 +129,17 @@ type tableDocsOut struct {
 
 type queryIn struct {
 	connectionIn
-	SQL     string `json:"sql" jsonschema:"one or more read-only statements (SELECT, WITH, SHOW, EXPLAIN) separated by semicolons"`
-	MaxRows int    `json:"max_rows,omitempty" jsonschema:"rows to return per statement; may be lower than the server cap, never higher"`
+	pageIn
+
+	SQL     string `json:"sql" jsonschema:"one or more read-only statements (SELECT, WITH, SHOW, EXPLAIN) separated by semicolons; with cursor exactly the SQL of the call that returned it"`
+	MaxRows int    `json:"max_rows,omitempty" jsonschema:"rows to return per statement; at most the server's row_limit, which the result reports"`
+}
+
+// pageIn shapes and pages a result.
+type pageIn struct {
+	Cursor       string `json:"cursor,omitempty" jsonschema:"next_cursor of an earlier result, to get the rows after it; send the same call with it"`
+	MaxCellChars int    `json:"max_cell_chars,omitempty" jsonschema:"shorten text values past this many characters; 0 the server default, -1 whole values"`
+	MaxBytes     int    `json:"max_bytes,omitempty" jsonschema:"stop adding rows once their JSON passes this many bytes, at least one row; the rest comes with next_cursor. 0 for no byte cap"`
 }
 
 type explainIn struct {
@@ -150,21 +162,30 @@ type executeIn struct {
 }
 
 type mcpResult struct {
-	Statement      string   `json:"statement"`
-	Columns        []string `json:"columns,omitempty"`
-	Types          []string `json:"types,omitempty"`
-	Rows           [][]any  `json:"rows,omitempty"`
-	RowCount       int      `json:"row_count"`
-	Truncated      bool     `json:"truncated,omitempty"`
-	CellsTruncated int      `json:"cells_truncated,omitempty"`
-	RowsAffected   int64    `json:"rows_affected,omitempty"`
-	DurationMS     int64    `json:"duration_ms"`
-	Error          string   `json:"error,omitempty"`
+	Statement string   `json:"statement"`
+	Columns   []string `json:"columns,omitempty"`
+	Types     []string `json:"types,omitempty"`
+	Rows      [][]any  `json:"rows,omitempty"`
+	RowCount  int      `json:"row_count"`
+	// Offset is the number of rows before the first one returned.
+	Offset         int  `json:"offset,omitempty"`
+	Truncated      bool `json:"truncated,omitempty"`
+	CellsTruncated int  `json:"cells_truncated,omitempty"`
+	// NextCursor fetches the rows after these with the same call.
+	NextCursor   string `json:"next_cursor,omitempty" jsonschema:"pass as cursor with the same call for the next rows"`
+	RowsAffected int64  `json:"rows_affected,omitempty"`
+	DurationMS   int64  `json:"duration_ms"`
+	Error        string `json:"error,omitempty"`
 }
 
 type queryOut struct {
+	Instance   string      `json:"instance,omitempty" jsonschema:"the dataport instance that ran it"`
 	Connection string      `json:"connection"`
 	Results    []mcpResult `json:"results"`
+	// RowLimit is the most rows one page returns, MaxCellChars the length
+	// long values are cut at (0 none).
+	RowLimit     int `json:"row_limit"`
+	MaxCellChars int `json:"max_cell_chars,omitempty"`
 	// Committed is false when nothing was saved: read-only runs and failed
 	// scripts are rolled back.
 	Committed  bool  `json:"committed"`
@@ -198,7 +219,7 @@ func (s *Server) registerMCPTools(server *mcp.Server, readOnly, notebooks, docs 
 
 		list, err := s.mcpConnections(ctx, caller)
 
-		return nil, listConnectionsOut{Connections: list}, err
+		return nil, listConnectionsOut{Instance: instanceName(caller.base), Connections: list}, err
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -393,9 +414,11 @@ func (s *Server) registerMCPTools(server *mcp.Server, readOnly, notebooks, docs 
 			Title: "Run a read-only query", ReadOnlyHint: true, OpenWorldHint: &closed,
 		},
 		Description: "Run read-only statements and return their rows. Writes are refused here whatever the grant, and the run is always rolled back. " +
-			"Results are capped: if truncated is true, narrow the query instead of paging blindly.",
+			"A page holds at most row_limit rows per statement (and max_bytes, when given). A cut result has truncated and next_cursor: " +
+			"send the same call with cursor for the next rows, which runs the statement again, so give it an ORDER BY for a stable order. " +
+			"For a whole large result as a file prefer " + mcpToolPrefix + "export. A failed statement is a tool error.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in queryIn) (*mcp.CallToolResult, queryOut, error) {
-		return s.mcpRun(ctx, req, in.Connection, in.SQL, in.MaxRows, true)
+		return s.mcpRun(ctx, req, in.Connection, in.SQL, in.MaxRows, true, in.pageIn)
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -437,6 +460,6 @@ func (s *Server) registerMCPTools(server *mcp.Server, readOnly, notebooks, docs 
 			"rolled back if any statement fails (ClickHouse and Trino have none: each statement applies on its own). " +
 			"On production connections the user must confirm the exact SQL first. Only run changes the user asked for.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in executeIn) (*mcp.CallToolResult, queryOut, error) {
-		return s.mcpRun(ctx, req, in.Connection, in.SQL, 0, false)
+		return s.mcpRun(ctx, req, in.Connection, in.SQL, 0, false, pageIn{})
 	})
 }

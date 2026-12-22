@@ -60,7 +60,10 @@ type ExecRequest struct {
 	SQL      string
 	ReadOnly bool
 	MaxRows  int
-	Timeout  time.Duration
+	// Skip leaves out the first rows of each result before MaxRows count,
+	// for paging through a result by running it again.
+	Skip    int
+	Timeout time.Duration
 	// TxID keeps a transaction open over several runs, until EndTx; empty
 	// runs in a transaction of its own. TxContinue says the client expects
 	// it open already, so a lost one is reported instead of replaced.

@@ -109,6 +109,8 @@ type saveNotebookIn struct {
 }
 
 type runNotebookIn struct {
+	pageIn
+
 	Notebook   string         `json:"notebook" jsonschema:"notebook id or path"`
 	Cell       string         `json:"cell,omitempty" jsonschema:"run only this cell and its dependencies; omit for every enabled cell"`
 	Inputs     map[string]any `json:"inputs,omitempty" jsonschema:"values of the notebook parameters"`
@@ -116,7 +118,7 @@ type runNotebookIn struct {
 	Published  bool           `json:"published,omitempty" jsonschema:"run the published snapshot instead of the saved draft"`
 	Preview    bool           `json:"preview,omitempty" jsonschema:"run the read-only cells and show the rendered SQL of write cells without running them"`
 	Background bool           `json:"background,omitempty" jsonschema:"return a run id at once; follow it with dataport_notebook_runs. Background results are not kept"`
-	MaxRows    int            `json:"max_rows,omitempty" jsonschema:"rows to return per statement; may be lower than the server cap, never higher"`
+	MaxRows    int            `json:"max_rows,omitempty" jsonschema:"rows to return per statement; at most the server's row_limit, which the result reports"`
 }
 
 type mcpCellRun struct {
@@ -131,12 +133,14 @@ type mcpCellRun struct {
 }
 
 type runNotebookOut struct {
+	Instance   string       `json:"instance,omitempty" jsonschema:"the dataport instance that ran it"`
 	RunID      string       `json:"run_id"`
 	Notebook   string       `json:"notebook"`
 	Status     string       `json:"status" jsonschema:"completed, failed, cancelled, preview or running (background)"`
 	Error      string       `json:"error,omitempty"`
 	DurationMS int64        `json:"duration_ms"`
 	Cells      []mcpCellRun `json:"cells"`
+	RowLimit   int          `json:"row_limit,omitempty"`
 }
 
 type notebookRunsIn struct {
@@ -340,7 +344,8 @@ func (s *Server) registerNotebookWriteTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        mcpToolPrefix + "save_notebook",
 		Annotations: &mcp.ToolAnnotations{Title: "Create or update a notebook", DestructiveHint: &notDestructive, OpenWorldHint: &closed},
-		Description: "Create a notebook, or replace the saved draft of one you may edit. Send every cell in order. Updates need the " +
+		Description: "Create a notebook, or replace the saved draft of one you may edit. Send every cell in order. A new notebook is shared with nobody; " +
+			"share it with " + mcpToolPrefix + "share_notebook only when the user asks. Updates need the " +
 			"version from dataport_get_notebook and fail if someone saved since. Saving never changes a published endpoint until it is published again. " +
 			"In template cells bind every value with {{ param ... }}, never quoted or printed into the SQL; mugo functions shape values first, " +
 			"as in {{ .data.name | trim | upper | param }}.",
@@ -375,7 +380,7 @@ func (s *Server) registerNotebookWriteTools(server *mcp.Server) {
 			return nil, mcpNotebook{}, err
 		}
 
-		n, err := s.storeNotebook(ctx, caller.user, existing, saveNotebookRequest{Name: in.Name, Path: in.Path, Document: doc, Version: in.Version})
+		n, err := s.storeNotebook(ctx, caller.user, existing, saveNotebookRequest{Name: in.Name, Path: in.Path, Document: doc, Version: in.Version, Private: true})
 		if err != nil {
 			return nil, mcpNotebook{}, mcpNotebookError(err)
 		}
@@ -407,7 +412,7 @@ func (s *Server) registerNotebookWriteTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        mcpToolPrefix + "share_notebook",
 		Annotations: &mcp.ToolAnnotations{Title: "Share a notebook", IdempotentHint: true, OpenWorldHint: &closed},
-		Description: "Set who may view, run or edit a notebook you own, by username, group name or everyone. This replaces the whole list; new notebooks start shared with everyone to edit. " +
+		Description: "Set who may view, run or edit a notebook you own, by username, group name or everyone. This replaces the whole list; notebooks created by agents start shared with nobody. " +
 			"Sharing never grants database access: people need their own grants to run it.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in shareNotebookIn) (*mcp.CallToolResult, shareNotebookOut, error) {
 		_, n, err := s.mcpNotebook(ctx, req, in.Notebook, "owner")

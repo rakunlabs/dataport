@@ -33,3 +33,13 @@ func (s *Store) DeleteSetting(ctx context.Context, name string) error {
 
 	return err
 }
+
+// SetSettingOnce stores a value unless the setting has one already, and
+// returns the value that is stored, so replicas racing agree on one.
+func (s *Store) SetSettingOnce(ctx context.Context, name, value string) (string, error) {
+	if _, err := s.exec(ctx, "INSERT INTO "+s.t("settings")+" (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (name) DO NOTHING", name, value, now()); err != nil {
+		return "", err
+	}
+
+	return s.GetSetting(ctx, name)
+}

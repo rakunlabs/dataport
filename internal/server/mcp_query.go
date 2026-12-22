@@ -2,23 +2,32 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/rakunlabs/dataport/internal/engine"
 )
 
-func (s *Server) mcpRun(ctx context.Context, req *mcp.CallToolRequest, name, sqlText string, maxRows int, readOnly bool) (*mcp.CallToolResult, queryOut, error) {
+func (s *Server) mcpRun(ctx context.Context, req *mcp.CallToolRequest, name, sqlText string, maxRows int, readOnly bool, page pageIn) (*mcp.CallToolResult, queryOut, error) {
 	if strings.TrimSpace(sqlText) == "" {
 		return nil, queryOut{}, errors.New("sql is empty")
 	}
 
 	if len(sqlText) > maxSQLLength {
 		return nil, queryOut{}, errors.New("sql is too long")
+	}
+
+	if maxRows < 0 {
+		return nil, queryOut{}, errors.New("max_rows cannot be negative")
+	}
+
+	shape, err := s.shape(page.MaxCellChars, page.MaxBytes)
+	if err != nil {
+		return nil, queryOut{}, err
 	}
 
 	g, password, caller, err := s.mcpGrant(ctx, req, name)
@@ -37,12 +46,28 @@ func (s *Server) mcpRun(ctx context.Context, req *mcp.CallToolRequest, name, sql
 		}
 	}
 
-	rows := s.mcpCfg().MaxRows
-	if maxRows > 0 && (rows <= 0 || maxRows < rows) {
-		rows = maxRows
+	want := mcpCursor{Kind: "query", User: caller.user.ID, Connection: g.Connection.ID, Hash: hashOf(sqlText)}
+
+	offset := 0
+
+	if page.Cursor != "" {
+		if !readOnly {
+			return nil, queryOut{}, errors.New("cursors page reads; use " + mcpToolPrefix + "query")
+		}
+
+		c, err := s.openCursor(page.Cursor, want)
+		if err != nil {
+			return nil, queryOut{}, err
+		}
+
+		offset = c.Offset
 	}
 
-	in := execInput{SQL: sqlText, ReadOnly: readOnly || caller.token.ReadOnly, MaxRows: rows, Source: "mcp"}
+	rows := s.mcpRowLimit(maxRows)
+
+	// The agent's row cap replaces the connection's default row count, which
+	// is meant for the grid; the server's ceiling still applies.
+	in := execInput{SQL: sqlText, ReadOnly: readOnly || caller.token.ReadOnly, Rows: rows, Skip: offset, Source: "mcp"}
 
 	result, err := s.execute(ctx, caller.user, g, password, in)
 
@@ -60,23 +85,67 @@ func (s *Server) mcpRun(ctx context.Context, req *mcp.CallToolRequest, name, sql
 		return nil, queryOut{}, mcpEngineError(err)
 	}
 
-	out := queryOut{Connection: g.Connection.Name, Committed: result.Committed, DurationMS: result.DurationMS}
+	out := queryOut{
+		Instance: instanceName(caller.base), Connection: g.Connection.Name, Committed: result.Committed, DurationMS: result.DurationMS,
+		RowLimit: min(rows, s.rowCeiling()), MaxCellChars: shape.cellChars,
+	}
+
+	pageable := rowResults(result.Results) == 1 && in.ReadOnly
+
 	for _, rs := range result.Results {
-		out.Results = append(out.Results, toMCPResult(rs, s.mcpCfg().MaxCellChars))
+		r := toShapedResult(rs, shape)
+		r.Offset = offset
+
+		if r.Truncated && rs.Error == "" && pageable {
+			c := want
+			c.Offset = offset + len(r.Rows)
+
+			if r.NextCursor, err = s.sealCursor(c); err != nil {
+				return nil, queryOut{}, err
+			}
+		}
+
+		out.Results = append(out.Results, r)
 	}
 
 	slog.InfoContext(ctx, "mcp run", "user", caller.user.Username, "connection", g.Connection.Name, "read_only", readOnly,
-		"statements", len(result.Results), "duration_ms", result.DurationMS)
+		"statements", len(result.Results), "offset", offset, "duration_ms", result.DurationMS)
 
 	// A failed statement is the model's to fix; report it as a tool error
 	// with the result attached, so the error text is visible.
 	if msg := result.FirstError(); msg != "" {
-		res := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "statement failed: " + msg}}}
-
-		return res, out, nil
+		return mcpToolError(out, "statement failed: "+msg), out, nil
 	}
 
 	return nil, out, nil
+}
+
+// mcpRowLimit is the rows one page returns: those asked for, within the
+// agent's cap.
+func (s *Server) mcpRowLimit(asked int) int {
+	rows := s.mcpCfg().MaxRows
+	if asked > 0 && (rows <= 0 || asked < rows) {
+		rows = asked
+	}
+
+	if rows <= 0 {
+		rows = s.rowCeiling()
+	}
+
+	return rows
+}
+
+// mcpToolError is a tool error that still carries the result as JSON
+// after the message, so a script can tell an error from a result by
+// isError and still read what ran.
+func mcpToolError(out any, msg string) *mcp.CallToolResult {
+	content := []mcp.Content{&mcp.TextContent{Text: msg}}
+
+	if b, err := json.Marshal(map[string]any{"error": msg, "result": out}); err == nil {
+		content = append(content, &mcp.TextContent{Text: string(b)})
+	}
+
+	return &mcp.CallToolResult{IsError: true, Content: content}
 }
 
 func (s *Server) mcpExplain(ctx context.Context, req *mcp.CallToolRequest, in explainIn) (*mcp.CallToolResult, explainOut, error) {
@@ -171,8 +240,8 @@ func toMCPResult(rs *engine.ResultSet, maxChars int) mcpResult {
 		r := make([]any, len(row))
 
 		for j, v := range row {
-			if str, ok := v.(string); ok && maxChars > 0 && utf8.RuneCountInString(str) > maxChars {
-				v = string([]rune(str)[:maxChars]) + "…"
+			v, cut := shortenCell(v, maxChars)
+			if cut {
 				out.CellsTruncated++
 			}
 

@@ -79,6 +79,9 @@ type saveNotebookRequest struct {
 	Path     string            `json:"path"`
 	Document notebook.Document `json:"document"`
 	Version  int               `json:"version"`
+	// Private starts a new notebook shared with nobody, as agents create
+	// them; the owner shares it on purpose.
+	Private bool `json:"-"`
 }
 
 func (s *Server) saveNotebook(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +164,7 @@ func (s *Server) storeNotebook(ctx context.Context, user *store.User, existing *
 	// Notebooks are shared work: a new one is open to everyone who may use
 	// notebooks, to view, run and edit. The owner can narrow it under
 	// Sharing. Running still needs the runner's own database grants.
-	if existing == nil {
+	if existing == nil && !req.Private {
 		if err := s.store.SetNotebookAccess(ctx, n.ID, []store.NotebookAccess{{SubjectType: store.SubjectEveryone, Permission: "edit"}}); err != nil {
 			return nil, err
 		}

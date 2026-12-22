@@ -167,6 +167,7 @@ func TestMCPExport(t *testing.T) {
 type exportClient struct {
 	token  *store.AccessToken
 	export func(args map[string]any) (exportOut, string)
+	read   func(args map[string]any) (exportReadOut, string)
 	fetch  func(link string) (int, http.Header, string)
 }
 
@@ -217,6 +218,26 @@ func newExportClient(t *testing.T, env *mcpEnv) *exportClient {
 		return out, ""
 	}
 
+	read := func(args map[string]any) (exportReadOut, string) {
+		t.Helper()
+
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "dataport_export_read", Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if res.IsError {
+			return exportReadOut{}, res.Content[0].(*mcp.TextContent).Text
+		}
+
+		var out exportReadOut
+
+		data, _ := json.Marshal(res.StructuredContent)
+		_ = json.Unmarshal(data, &out)
+
+		return out, ""
+	}
+
 	// curl --compressed asks for gzip.
 	fetch := func(link string) (int, http.Header, string) {
 		t.Helper()
@@ -245,7 +266,7 @@ func newExportClient(t *testing.T, env *mcpEnv) *exportClient {
 		return resp.StatusCode, resp.Header, string(b)
 	}
 
-	return &exportClient{token: token, export: export, fetch: fetch}
+	return &exportClient{token: token, export: export, read: read, fetch: fetch}
 }
 
 func shopConnection(t *testing.T, env *mcpEnv) *store.Connection {

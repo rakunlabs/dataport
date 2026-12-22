@@ -215,7 +215,7 @@ func (m *Manager) executeTx(ctx context.Context, c *store.Connection, password s
 		result.Results = append(result.Results, &ResultSet{Statement: "-- prepare session", Kind: "exec", Error: cleanError(ctx, err)})
 	} else {
 		for _, stmt := range stmts {
-			rs := m.runStatement(ctx, d, argumentRunner{Runner: otx.tx, args: req.Args}, stmt, req.MaxRows)
+			rs := m.runStatement(ctx, d, argumentRunner{Runner: otx.tx, args: req.Args}, stmt, req.MaxRows, req.Skip)
 			result.Results = append(result.Results, rs)
 			otx.statements.Add(1)
 

@@ -310,6 +310,7 @@ func (a *Auth) Janitor(ctx context.Context) {
 			_, _ = a.store.DeleteExpiredSessions(ctx)
 			_, _ = a.store.DeleteExpiredOAuthCodes(ctx)
 			_, _ = a.store.DeleteExpiredMCPDownloads(ctx)
+			_, _ = a.store.DeleteExpiredMCPExports(ctx)
 			_, _ = a.store.DeleteExpiredAccessTokens(ctx)
 			// Registrations never approved within a day are dropped.
 			_, _ = a.store.DeleteUnusedOAuthClients(ctx, time.Now().Add(-24*time.Hour).UnixMilli())

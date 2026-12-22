@@ -78,6 +78,8 @@ type Server struct {
 	settingsMu sync.RWMutex
 	// external is the public address in use, guarded by settingsMu.
 	external string
+	// tag is the short id of this store's instance, guarded by settingsMu.
+	tag string
 }
 
 // New builds the server. rt, when not nil, is the cluster the engine's work

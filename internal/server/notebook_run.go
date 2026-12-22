@@ -110,6 +110,9 @@ type notebookRunRequest struct {
 	Background bool           `json:"background"`
 	// A confirmation binds the exact SQL, bound values and connection.
 	Confirmations map[string]string `json:"confirmations"`
+	// Skip leaves out the first rows of a cell's results, for paging
+	// through them from MCP; by cell path.
+	Skip map[string]int `json:"-"`
 }
 
 type notebookCellResult struct {

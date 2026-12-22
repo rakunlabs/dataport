@@ -92,6 +92,8 @@ type execInput struct {
 	ReadOnly bool
 	// MaxRows lowers the connection's row cap when set.
 	MaxRows int
+	// Skip leaves out the first rows of each result, for paging.
+	Skip int
 	// Rows replaces the connection's default row count, up to the server
 	// ceiling; -1 asks for the ceiling itself.
 	Rows int
@@ -165,6 +167,7 @@ func (s *Server) execute(ctx context.Context, user *store.User, g *store.Grant, 
 		SQL:        in.SQL,
 		ReadOnly:   readOnly,
 		MaxRows:    maxRows,
+		Skip:       in.Skip,
 		Timeout:    s.runTimeout(c, in.TimeoutSec),
 		TxID:       in.TxID,
 		TxContinue: in.TxContinue,
