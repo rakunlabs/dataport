@@ -4,7 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
+
+// mcpExportStale is how long a running export may go without a heartbeat
+// before it counts as cut off, as by a crash of the server writing it.
+const mcpExportStale = 2 * time.Minute
 
 // MCPExport is an export an MCP agent reads back in pieces through the MCP
 // connection. Its file is kept in chunks of ChunkSize bytes until it
@@ -25,6 +30,13 @@ type MCPExport struct {
 	Error     string
 	CreatedAt int64
 	ExpiresAt int64
+	// HeartbeatAt is when the export was last known to be running.
+	HeartbeatAt int64
+}
+
+// Interrupted reports an export that stopped before its file was whole.
+func (e *MCPExport) Interrupted() bool {
+	return !e.Complete && e.HeartbeatAt > 0 && e.HeartbeatAt < now()-mcpExportStale.Milliseconds()
 }
 
 func (s *Store) CreateMCPExport(ctx context.Context, e *MCPExport) error {
@@ -33,10 +45,11 @@ func (s *Store) CreateMCPExport(ctx context.Context, e *MCPExport) error {
 	}
 
 	e.CreatedAt = now()
+	e.HeartbeatAt = e.CreatedAt
 
 	_, err := s.exec(ctx, "INSERT INTO "+s.t("mcp_exports")+
-		" (id, user_id, token_id, connection_id, filename, format, chunk_size, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		e.ID, e.UserID, e.TokenID, e.ConnectionID, e.Filename, e.Format, e.ChunkSize, e.CreatedAt, e.ExpiresAt)
+		" (id, user_id, token_id, connection_id, filename, format, chunk_size, created_at, expires_at, heartbeat_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		e.ID, e.UserID, e.TokenID, e.ConnectionID, e.Filename, e.Format, e.ChunkSize, e.CreatedAt, e.ExpiresAt, e.HeartbeatAt)
 
 	return err
 }
@@ -46,6 +59,19 @@ func (s *Store) AddMCPExportChunk(ctx context.Context, id string, seq int, data 
 	_, err := s.exec(ctx, "INSERT INTO "+s.t("mcp_export_chunks")+" (export_id, seq, data) VALUES (?, ?, ?)", id, seq, data)
 
 	return err
+}
+
+// HeartbeatMCPExport says an export is still being written; false when it is
+// gone, as with its user or connection.
+func (s *Store) HeartbeatMCPExport(ctx context.Context, id string) (bool, error) {
+	res, err := s.exec(ctx, "UPDATE "+s.t("mcp_exports")+" SET heartbeat_at = ? WHERE id = ?", now(), id)
+	if err != nil {
+		return false, err
+	}
+
+	n, err := res.RowsAffected()
+
+	return n > 0, err
 }
 
 // FinishMCPExport marks an export's file complete.
@@ -63,9 +89,9 @@ func (s *Store) GetMCPExport(ctx context.Context, userID, id string) (*MCPExport
 		truncated, complete int
 	)
 
-	err := s.queryRow(ctx, "SELECT id, user_id, token_id, connection_id, filename, format, bytes, row_count, truncated, chunk_size, complete, error, created_at, expires_at FROM "+
+	err := s.queryRow(ctx, "SELECT id, user_id, token_id, connection_id, filename, format, bytes, row_count, truncated, chunk_size, complete, error, created_at, expires_at, heartbeat_at FROM "+
 		s.t("mcp_exports")+" WHERE id = ? AND user_id = ?", id, userID).
-		Scan(&e.ID, &e.UserID, &e.TokenID, &e.ConnectionID, &e.Filename, &e.Format, &e.Bytes, &e.Rows, &truncated, &e.ChunkSize, &complete, &e.Error, &e.CreatedAt, &e.ExpiresAt)
+		Scan(&e.ID, &e.UserID, &e.TokenID, &e.ConnectionID, &e.Filename, &e.Format, &e.Bytes, &e.Rows, &truncated, &e.ChunkSize, &complete, &e.Error, &e.CreatedAt, &e.ExpiresAt, &e.HeartbeatAt)
 	e.Truncated, e.Complete = truncated != 0, complete != 0
 	if errors.Is(err, sql.ErrNoRows) || err == nil && e.ExpiresAt < now() {
 		return nil, ErrNotFound

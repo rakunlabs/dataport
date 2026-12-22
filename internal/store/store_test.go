@@ -555,6 +555,44 @@ func TestMCPExports(t *testing.T) {
 				t.Fatalf("chunks %v %v", got, err)
 			}
 
+			// Without a heartbeat it reads as cut off, until one comes.
+			beat := func(at int64) *MCPExport {
+				_, err := s.exec(ctx, "UPDATE "+s.t("mcp_exports")+" SET heartbeat_at = ? WHERE id = ?", at, e.ID)
+				must(err)
+
+				got, err := s.GetMCPExport(ctx, u.ID, e.ID)
+				must(err)
+
+				return got
+			}
+
+			if got, err := s.GetMCPExport(ctx, u.ID, e.ID); err != nil || got.Interrupted() {
+				t.Fatalf("new export %+v %v", got, err)
+			}
+
+			if !beat(now() - 3*time.Minute.Milliseconds()).Interrupted() {
+				t.Fatal("an export without a heartbeat is cut off")
+			}
+
+			if beat(0).Interrupted() {
+				t.Fatal("an export of an older version has no heartbeat to miss")
+			}
+
+			beat(1)
+
+			if ok, err := s.HeartbeatMCPExport(ctx, e.ID); err != nil || !ok {
+				t.Fatalf("heartbeat %v %v", ok, err)
+			}
+
+			if got, err := s.GetMCPExport(ctx, u.ID, e.ID); err != nil || got.Interrupted() {
+				t.Fatalf("after a heartbeat %+v %v", got, err)
+			}
+
+			if ok, err := s.HeartbeatMCPExport(ctx, "gone"); err != nil || ok {
+				t.Fatalf("heartbeat of a missing export %v %v", ok, err)
+			}
+
+			beat(1)
 			must(s.FinishMCPExport(ctx, e.ID, 9, 3, true))
 
 			if got, err := s.GetMCPExport(ctx, u.ID, e.ID); err != nil || !got.Complete || !got.Truncated || got.Bytes != 9 || got.Rows != 3 {
@@ -563,7 +601,7 @@ func TestMCPExports(t *testing.T) {
 
 			must(s.FailMCPExport(ctx, e.ID, "boom"))
 
-			if got, err := s.GetMCPExport(ctx, u.ID, e.ID); err != nil || got.Error != "boom" {
+			if got, err := s.GetMCPExport(ctx, u.ID, e.ID); err != nil || got.Error != "boom" || got.Interrupted() {
 				t.Fatalf("failed %+v %v", got, err)
 			}
 

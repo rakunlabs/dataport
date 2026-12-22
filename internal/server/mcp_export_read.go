@@ -37,6 +37,8 @@ const (
 	mcpExportReadDefault = 128 << 10
 	// mcpExportReadCap bounds the file kept, whatever the row limit.
 	mcpExportReadCap = 512 << 20
+	// mcpExportHeartbeat is how often a running export says so.
+	mcpExportHeartbeat = 15 * time.Second
 )
 
 type exportReadIn struct {
@@ -107,10 +109,40 @@ func (s *Server) startExportForRead(ctx context.Context, caller *mcpCaller, g *s
 		work, cancel := context.WithTimeout(s.notebookContext, mcpExportReadTTL)
 		defer cancel()
 
+		go s.heartbeatExport(work, cancel, e.ID)
+
 		s.writeExportForRead(work, run, e)
 	}()
 
 	return e, nil
+}
+
+// heartbeatExport marks an export as running until ctx is done, so readers
+// can tell one cut off by a crash. It cancels an export that is gone.
+func (s *Server) heartbeatExport(ctx context.Context, cancel context.CancelFunc, id string) {
+	ticker := time.NewTicker(mcpExportHeartbeat)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ok, err := s.store.HeartbeatMCPExport(ctx, id)
+
+			switch {
+			case err != nil:
+				// A store error may pass; the next beat tries again.
+				if ctx.Err() == nil {
+					slog.Warn("mcp export heartbeat", "export", id, "error", err)
+				}
+			case !ok:
+				cancel()
+
+				return
+			}
+		}
+	}
 }
 
 // chunkWriter stores what is written in chunks.
@@ -235,6 +267,10 @@ func (s *Server) mcpExportRead(ctx context.Context, req *mcp.CallToolRequest, in
 
 	if e.Error != "" {
 		return nil, exportReadOut{}, fmt.Errorf("the export failed: %s", e.Error)
+	}
+
+	if e.Interrupted() {
+		return nil, exportReadOut{}, errors.New("the export was cut off before the file was whole, as when the server restarts; discard what was read and export again")
 	}
 
 	out := exportReadOut{

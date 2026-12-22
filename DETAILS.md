@@ -1241,7 +1241,8 @@ store, in chunks of 256 KiB, up to 512 MiB, and `dataport_export` returns an
 encoded, from `next_offset` until `eof`; while `status` is `running` the
 file is still being written. Any replica answers; the file is kept for an
 hour, only for its user, and the grant is checked again on every read. A
-failed export answers the reason on the next read.
+failed export answers the reason on the next read, and one cut off by a
+crash of its server says so within about two minutes.
 
 Links are built on the external URL when one is set, otherwise on the address
 the agent reached dataport at. Under *Settings → Server* administrators can
