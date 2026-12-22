@@ -222,14 +222,14 @@ func (s *Server) mcpExportRead(ctx context.Context, req *mcp.CallToolRequest, in
 		return nil, exportReadOut{}, err
 	}
 
-	if e.Error != "" {
-		return nil, exportReadOut{}, fmt.Errorf("the export failed: %s", e.Error)
-	}
-
 	// The grant may have been taken away since, or the token may be for
 	// one other connection.
 	if _, _, err := s.mcpGrantOf(ctx, caller, e.ConnectionID); err != nil {
 		return nil, exportReadOut{}, mcpEngineError(err)
+	}
+
+	if e.Error != "" {
+		return nil, exportReadOut{}, fmt.Errorf("the export failed: %s", e.Error)
 	}
 
 	out := exportReadOut{

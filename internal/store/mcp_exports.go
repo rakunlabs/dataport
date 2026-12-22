@@ -51,18 +51,22 @@ func (s *Store) AddMCPExportChunk(ctx context.Context, id string, seq int, data 
 // FinishMCPExport marks an export's file complete.
 func (s *Store) FinishMCPExport(ctx context.Context, id string, bytes, rows int64, truncated bool) error {
 	_, err := s.exec(ctx, "UPDATE "+s.t("mcp_exports")+" SET bytes = ?, row_count = ?, truncated = ?, complete = 1 WHERE id = ?",
-		bytes, rows, truncated, id)
+		bytes, rows, b2i(truncated), id)
 
 	return err
 }
 
 // GetMCPExport returns an export of the user that has not expired.
 func (s *Store) GetMCPExport(ctx context.Context, userID, id string) (*MCPExport, error) {
-	var e MCPExport
+	var (
+		e                   MCPExport
+		truncated, complete int
+	)
 
 	err := s.queryRow(ctx, "SELECT id, user_id, token_id, connection_id, filename, format, bytes, row_count, truncated, chunk_size, complete, error, created_at, expires_at FROM "+
 		s.t("mcp_exports")+" WHERE id = ? AND user_id = ?", id, userID).
-		Scan(&e.ID, &e.UserID, &e.TokenID, &e.ConnectionID, &e.Filename, &e.Format, &e.Bytes, &e.Rows, &e.Truncated, &e.ChunkSize, &e.Complete, &e.Error, &e.CreatedAt, &e.ExpiresAt)
+		Scan(&e.ID, &e.UserID, &e.TokenID, &e.ConnectionID, &e.Filename, &e.Format, &e.Bytes, &e.Rows, &truncated, &e.ChunkSize, &complete, &e.Error, &e.CreatedAt, &e.ExpiresAt)
+	e.Truncated, e.Complete = truncated != 0, complete != 0
 	if errors.Is(err, sql.ErrNoRows) || err == nil && e.ExpiresAt < now() {
 		return nil, ErrNotFound
 	}
