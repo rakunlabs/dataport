@@ -189,6 +189,8 @@ export interface NotebookSchedule {
 export interface NotebookScheduleRequest { notebook_id: string; name: string; cron_spec: string; enabled: boolean; published: boolean; inputs: Record<string, unknown>; run_as: string; run_as_version: number; notify_emails: string[]; notify_mail: ScheduleMail; allow_every_row: boolean; retries: number; retry_minutes: number; alert_after_hours: number }
 
 export const listNotebookSchedules = () => api.get<NotebookSchedule[]>('/notebook-schedules');
+// The next times of a cron expression, with the offset of its time zone.
+export const nextScheduleRuns = (cron: string, signal?: AbortSignal) => api.get<string[]>(`/notebook-schedules/next${qs({ cron })}`, signal);
 export const createNotebookSchedule = (body: NotebookScheduleRequest) => api.post<NotebookSchedule>('/notebook-schedules', body);
 export const updateNotebookSchedule = (id: string, body: NotebookScheduleRequest) => api.put<NotebookSchedule>(`/notebook-schedules/${id}`, body);
 export const testScheduleMail = (body: NotebookScheduleRequest, success: boolean) => api.post('/notebook-schedules/test-mail', { ...body, success });

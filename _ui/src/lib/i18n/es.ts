@@ -1458,6 +1458,8 @@ const es: Messages = {
     notebook: "Notebook",
     cron: "Cron",
     cronHint: "Por ejemplo 0 6 * * * (06:00 a diario), @hourly o CRON_TZ=Europe/Madrid 0 3 * * 1-5. Sin CRON_TZ se usa la hora del servidor. Intervalo mínimo: un minuto.",
+    nextRuns: "Próximas ejecuciones",
+    yourTime: "su hora: {time}",
     enabled: "Activa",
     usePublished: "Ejecutar la versión publicada",
     published: "Publicada",

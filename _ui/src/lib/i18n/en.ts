@@ -1480,6 +1480,8 @@ const en = {
     notebook: "Notebook",
     cron: "Cron",
     cronHint: "For example 0 6 * * * (06:00 daily), @hourly or CRON_TZ=Europe/Istanbul 0 3 * * 1-5. Server time applies without CRON_TZ. Minimum interval: one minute.",
+    nextRuns: "Next runs",
+    yourTime: "your time: {time}",
     enabled: "Enabled",
     usePublished: "Run the published version",
     published: "Published",

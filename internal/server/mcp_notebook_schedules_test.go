@@ -87,7 +87,7 @@ func TestMCPNotebookSchedules(t *testing.T) {
 	}
 	id := list[0].ID
 	allow, asked = true, nil
-	if out := must(asking("save_notebook_schedule", map[string]any{"schedule": id, "enabled": true})); !strings.Contains(out, `"next_run"`) || len(asked) != 1 || !strings.Contains(asked[0], "/v1/shop/import") {
+	if out := must(asking("save_notebook_schedule", map[string]any{"schedule": id, "enabled": true})); !strings.Contains(out, `"next_run"`) || !strings.Contains(out, "T03:00:00") || len(asked) != 1 || !strings.Contains(asked[0], "next runs: ") || !strings.Contains(asked[0], "/v1/shop/import") {
 		t.Fatal(out, asked)
 	}
 	if v, _ := env.st.GetNotebookSchedule(ctx, id); !v.Enabled || v.Name != "Nightly" || v.CronSpec != "0 3 * * *" {
@@ -97,6 +97,16 @@ func TestMCPNotebookSchedules(t *testing.T) {
 	// The agent words the email, tries it and runs the schedule.
 	mail := map[string]any{"schedule": id, "mail": map[string]any{"html": true, "text": "<b>{{ .notebook.name }}</b> {{ .attempts }}"}}
 	if out := must(silent("notebook_schedule_mail", mail)); !strings.Contains(out, `\u003cb\u003enightly\u003c/b\u003e 1`) || !strings.Contains(out, `"sent":false`) {
+		t.Fatal(out)
+	}
+	for _, success := range []bool{false, true} {
+		guide := map[string]any{"schedule": id, "success": success, "mail": map[string]any{"html": true, "text": guideMailText, "success_text": guideMailText}}
+		want := map[bool]string{false: "nightly: failed", true: "nightly: completed"}[success]
+		if out := must(silent("notebook_schedule_mail", guide)); !strings.Contains(out, want) || !strings.Contains(out, "100 rows") {
+			t.Fatal(out)
+		}
+	}
+	if out := must(silent("notebook_guide", nil)); !strings.Contains(out, "Schedules cannot send email here") {
 		t.Fatal(out)
 	}
 	refused("typo")(silent("notebook_schedule_mail", map[string]any{"schedule": id, "mail": map[string]any{"text": "{{ .typo }}"}}))

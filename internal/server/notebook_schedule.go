@@ -79,6 +79,37 @@ func (s *Server) listNotebookSchedules(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// shownScheduleRuns is how many coming times are listed.
+const shownScheduleRuns = 5
+
+// nextScheduleRuns lists the next times of a cron expression being written,
+// with the offset of the zone it counts in.
+func (s *Server) nextScheduleRuns(w http.ResponseWriter, r *http.Request) {
+	cron := strings.TrimSpace(r.URL.Query().Get("cron"))
+	if _, err := parseDocSchedule(cron); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, nextRuns(cron))
+}
+
+// nextRuns gives the next times of a cron expression, none for a broken one.
+func nextRuns(cron string) []string {
+	out := []string{}
+	spec, err := hardloop.Parse(cron)
+	if err != nil {
+		return out
+	}
+	zone, at := cronZone(cron), time.Now()
+	for range shownScheduleRuns {
+		if at = spec.Next(at); at.IsZero() {
+			break
+		}
+		out = append(out, at.In(zone).Format(time.RFC3339))
+	}
+	return out
+}
+
 // ownNotebookSchedule returns a schedule the user saved; admins reach all.
 func (s *Server) ownNotebookSchedule(w http.ResponseWriter, r *http.Request) *store.NotebookSchedule {
 	v, err := s.store.GetNotebookSchedule(r.Context(), r.PathValue("schedule"))

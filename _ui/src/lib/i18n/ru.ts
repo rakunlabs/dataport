@@ -1458,6 +1458,8 @@ const ru: Messages = {
     notebook: "Блокнот",
     cron: "Cron",
     cronHint: "Например 0 6 * * * (ежедневно в 06:00), @hourly или CRON_TZ=Europe/Moscow 0 3 * * 1-5. Без CRON_TZ используется время сервера. Минимальный интервал — одна минута.",
+    nextRuns: "Следующие запуски",
+    yourTime: "ваше время: {time}",
     enabled: "Включено",
     usePublished: "Запускать опубликованную версию",
     published: "Опубликованная",

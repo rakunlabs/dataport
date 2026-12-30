@@ -1458,6 +1458,8 @@ const nl: Messages = {
     notebook: "Notebook",
     cron: "Cron",
     cronHint: "Bijvoorbeeld 0 6 * * * (dagelijks 06:00), @hourly of CRON_TZ=Europe/Amsterdam 0 3 * * 1-5. Zonder CRON_TZ geldt de servertijd. Kortste interval: één minuut.",
+    nextRuns: "Volgende runs",
+    yourTime: "uw tijd: {time}",
     enabled: "Actief",
     usePublished: "Gepubliceerde versie uitvoeren",
     published: "Gepubliceerd",

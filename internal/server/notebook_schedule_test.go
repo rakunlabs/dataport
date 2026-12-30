@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,38 @@ func scheduleHTTP(t *testing.T, env *mcpEnv, user *store.User, method, id string
 	w := httptest.NewRecorder()
 	handler(w, r)
 	return w
+}
+
+func TestNextScheduleRuns(t *testing.T) {
+	env := newMCPEnv(t, "")
+	get := func(cron string) (int, []string) {
+		r := httptest.NewRequest("GET", "/notebook-schedules/next?cron="+url.QueryEscape(cron), nil)
+		w := httptest.NewRecorder()
+		env.srv.nextScheduleRuns(w, r)
+		var out []string
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	code, runs := get(" CRON_TZ=Asia/Tokyo 0 3 * * * ")
+	if code != http.StatusOK || len(runs) != 5 {
+		t.Fatal(code, runs)
+	}
+	last := time.Now()
+	for _, run := range runs {
+		at, err := time.Parse(time.RFC3339, run)
+		if err != nil || !strings.HasSuffix(run, "T03:00:00+09:00") || !at.After(last) || at.Sub(last) > 24*time.Hour {
+			t.Fatal(runs, err)
+		}
+		last = at
+	}
+	if _, runs := get("TZ=Asia/Tokyo\t@daily"); len(runs) != 5 || !strings.HasSuffix(runs[0], "T00:00:00+09:00") {
+		t.Fatal(runs)
+	}
+	for _, cron := range []string{"", "0 6 * *", "@every 1s", "0 0 30 2 *"} {
+		if code, _ := get(cron); code != http.StatusBadRequest {
+			t.Errorf("%q: %d", cron, code)
+		}
+	}
 }
 
 func TestNotebookSchedules(t *testing.T) {

@@ -811,7 +811,9 @@ with that user's access at run time. It runs the published snapshot, or the
 saved draft when *Run the published version* is off, with the stored
 parameter values (a JSON object). Expressions are the same as the
 documentation schedule's (`0 6 * * *`, `@hourly`,
-`CRON_TZ=Europe/Istanbul 0 3 * * 1-5`; minimum interval one minute).
+`CRON_TZ=Europe/Istanbul 0 3 * * 1-5`; minimum interval one minute). The form
+lists the next five runs while the expression is written, in the schedule's
+time zone and, where it differs, in yours.
 Nobody is there to confirm, so production writes are refused, as on published
 endpoints, unless an administrator allows them on the connection (below). An UPDATE or DELETE
 without WHERE and a transfer that empties its target need *May empty tables*

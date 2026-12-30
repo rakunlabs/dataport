@@ -1458,6 +1458,8 @@ const zhTW: Messages = {
     notebook: "筆記本",
     cron: "Cron",
     cronHint: "例如 0 6 * * *（每天 06:00）、@hourly 或 CRON_TZ=Asia/Taipei 0 3 * * 1-5。未設定 CRON_TZ 時使用伺服器時間。最短間隔為一分鐘。",
+    nextRuns: "接下來的執行",
+    yourTime: "您的時間：{time}",
     enabled: "啟用",
     usePublished: "執行已發布版本",
     published: "已發布",

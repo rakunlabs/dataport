@@ -1458,6 +1458,8 @@ const ja: Messages = {
     notebook: "ノートブック",
     cron: "Cron",
     cronHint: "例: 0 6 * * *（毎日 06:00）、@hourly、CRON_TZ=Asia/Tokyo 0 3 * * 1-5。CRON_TZ がなければサーバー時刻です。最短間隔は 1 分です。",
+    nextRuns: "次回以降の実行",
+    yourTime: "お使いの時刻: {time}",
     enabled: "有効",
     usePublished: "公開バージョンを実行",
     published: "公開版",

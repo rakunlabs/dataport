@@ -8,7 +8,7 @@
   import Modal from '@/lib/components/ui/Modal.svelte';
   import { openNotebook } from '@/lib/stores/workspace.svelte';
   import { session } from '@/lib/stores/session.svelte';
-  import { fmtDateTime, t } from '@/lib/i18n/index.svelte';
+  import { fmtDateTime, i18n, t } from '@/lib/i18n/index.svelte';
   import { errorMessage, toast } from '@/lib/stores/toast.svelte';
 
   let { notes, filter }: { notes: Notebook[]; filter: string } = $props();
@@ -45,6 +45,37 @@
   }
   let formError = $state('');
   let saving = $state(false);
+
+  // The next times of the cron expression as it is written.
+  let nextRuns = $state<string[]>([]);
+  let cronError = $state('');
+  $effect(() => {
+    const cron = form.cron_spec.trim();
+    if (!open || !cron) { nextRuns = []; cronError = ''; return; }
+    const stop = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const runs = await nb.nextScheduleRuns(cron, stop.signal);
+        if (!stop.signal.aborted) { nextRuns = runs; cronError = ''; }
+      } catch (e) {
+        if (!stop.signal.aborted) { nextRuns = []; cronError = errorMessage(e); }
+      }
+    }, 300);
+    return () => { clearTimeout(timer); stop.abort(); };
+  });
+  // A run is shown in the time zone of the schedule, and in the reader's own
+  // too where that differs.
+  const runFormat = { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' } as const;
+  function runTime(run: string): { zone: string; own: string } {
+    const [, wall, offset] = /^(.{19})(.*)$/.exec(run) ?? [];
+    const at = new Date(run);
+    const shown = new Date(`${wall}Z`);
+    const same = shown.getTime() - at.getTime() === -at.getTimezoneOffset() * 60000;
+    return {
+      zone: `${shown.toLocaleString(i18n.locale, { ...runFormat, timeZone: 'UTC' })} (UTC${offset === 'Z' ? '' : offset})`,
+      own: same ? '' : at.toLocaleString(i18n.locale, runFormat),
+    };
+  }
 
   async function load() {
     loading = true; error = '';
@@ -193,6 +224,19 @@
       </label>
       <label class="flex flex-col gap-1"><span class="label">{t('schedule.cron')}</span><input class="input font-mono" maxlength="256" required placeholder="0 6 * * *" bind:value={form.cron_spec} aria-describedby="schedule-cron-hint" /></label>
       <p id="schedule-cron-hint" class="-mt-1 text-xs text-muted">{t('schedule.cronHint')}</p>
+      <div class="-mt-1 text-xs" aria-live="polite">
+        {#if cronError}
+          <p class="text-danger">{cronError}</p>
+        {:else if nextRuns.length}
+          <p class="text-fg-2">{t('schedule.nextRuns')}</p>
+          <ol class="mt-1 space-y-0.5 text-muted tabular-nums">
+            {#each nextRuns as run (run)}
+              {@const at = runTime(run)}
+              <li>{at.zone}{#if at.own}<span class="text-faint">{' · '}{t('schedule.yourTime', { time: at.own })}</span>{/if}</li>
+            {/each}
+          </ol>
+        {/if}
+      </div>
       <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={form.enabled} />{t('schedule.enabled')}</label>
       <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={form.published} disabled={!!form.run_as} />{t('schedule.usePublished')}</label>
       <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={form.allow_every_row} aria-describedby="schedule-every-row-hint" />{t('schedule.everyRow')}</label>

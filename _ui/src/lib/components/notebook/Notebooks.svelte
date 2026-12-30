@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Plus, RefreshCw, Upload, NotebookPen } from '@lucide/svelte';
+  import { Plus, RefreshCw, Upload } from '@lucide/svelte';
   import { listNotebooks, type Notebook } from '@/lib/api/notebooks';
   import { importNotebook } from '@/lib/helper/notebookImport';
   import { openNotebook, persist, httpConnections, notebookConnections, ws } from '@/lib/stores/workspace.svelte';
@@ -44,8 +44,8 @@
 
 <div class="flex h-full flex-col">
   <div class="toolbar">
-    <NotebookPen size={15} class="text-muted" /><h1 class="text-sm font-semibold">{t('notebook.title')}</h1>
-    <div class="segmented ml-3" role="group" aria-label={t('schedule.view')}>
+    <h1 class="sr-only">{t('notebook.title')}</h1>
+    <div class="segmented" role="group" aria-label={t('schedule.view')}>
       <button type="button" aria-pressed={view === 'notebooks'} onclick={() => (view = 'notebooks')}>{t('notebook.title')}</button>
       <button type="button" aria-pressed={view === 'schedules'} onclick={() => (view = 'schedules')}>{t('schedule.title')}</button>
       <button type="button" aria-pressed={view === 'runs'} onclick={() => (view = 'runs')}>{t('runs.title')}</button>

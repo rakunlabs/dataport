@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -35,6 +36,15 @@ const guideTableProgram = `def run(ctx):
         written += res.count
         print("written", written)
     return [{"written": written}]
+`
+
+// guideMailText is the email template of the guide; a test renders it.
+const guideMailText = `<h3>{{ .notebook.name }}: {{ .run.status }}</h3>
+{{ if .run.error }}<p>{{ .run.error }}</p>{{ end }}
+<table>
+{{ range .run.cells }}<tr><td>{{ .path }}</td><td>{{ .status }}</td><td>{{ .rows }} rows</td></tr>
+{{ end }}</table>
+<p>{{ .time }}{{ if .url }}, <a href="{{ .url }}">open dataport</a>{{ end }}</p>
 `
 
 const notebookGuide = `# Writing dataport notebooks
@@ -112,6 +122,16 @@ CODE:
 - A time is skipped while the run before still goes. Set alert_after_hours so the user hears when nothing completed for too long. retries runs a failed notebook again from its first cell: only offer it when repeating the writes does no harm, as with a transfer with wipe.
 - For a day that moves with the schedule, compute it in the SQL template instead of an input: {{ dateInZone "2006-01-02" (now | dateModify "-24h") "Europe/Istanbul" | param }}.
 
+## The emails of a schedule
+Set notify_emails for who is told when a run fails, and mail.success true to tell them about completed runs too. Without own wording a standard text is sent. To word it, set mail: subject and text for a failed run, success_subject and success_text for a completed one, html true when the texts are HTML. mail replaces all of the saved wording, so pass the parts to keep too.
+1. Save the schedule with enabled false; that asks nobody.
+2. Show the user the email with dataport_notebook_schedule_mail, once as it is and once with success true. mail tries other wording without saving it, send true sends a test the user confirms.
+3. Save the wording, then turn the schedule on. Compare next_runs with the times the user asked for.
+Subject: {{ .notebook.name }} {{ .run.status }}
+Text, with html true, good for both:
+` + guideMailText + `
+The email has counts and errors but no rows. To send rows, such as a daily report, use a program with ctx.email.
+
 ## When it fails
 - "is not among the cells this program may run": add the cell to calls.
 - "needs a confirmation": the client cannot ask the user, or the run is in the background. Let the user run it in dataport.
@@ -165,6 +185,21 @@ func (s *Server) registerNotebookGuide(server *mcp.Server) {
 			b.WriteString("- Programs cannot send email here; an administrator has to set it up.\n")
 		default:
 			b.WriteString("- Programs may email: " + strings.Join(cfg.ProgramTo, ", ") + "\n")
+		}
+
+		allowed := slices.Concat(cfg.ProgramTo, cfg.To)
+		slices.Sort(allowed)
+		allowed = slices.Compact(allowed)
+
+		switch {
+		case cfg.Mail == "":
+			b.WriteString("- Schedules cannot send email here; an administrator has to set it up.\n")
+		case caller.user.IsAdmin():
+			b.WriteString("- Schedules may email anyone, also with own wording.\n")
+		case len(allowed) == 0:
+			b.WriteString("- Schedules may email anyone the standard text; own wording needs recipients an administrator allows.\n")
+		default:
+			b.WriteString("- Schedules may email anyone the standard text, and own wording to: " + strings.Join(allowed, ", ") + "\n")
 		}
 
 		if d := s.notebookCfg().MaxDuration; d > 0 {

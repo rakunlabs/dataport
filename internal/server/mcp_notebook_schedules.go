@@ -38,6 +38,7 @@ type mcpSchedule struct {
 	User         string          `json:"user,omitempty" jsonschema:"whose schedule it is"`
 	RunAs        string          `json:"run_as,omitempty" jsonschema:"service user it runs as; only an administrator changes such a schedule, in dataport"`
 	NextRun      int64           `json:"next_run,omitempty" jsonschema:"Unix ms; absent when off"`
+	NextRuns     []string        `json:"next_runs" jsonschema:"the next five times of the cron expression in its time zone, also when off; check them against what the user asked for"`
 	LastRunID    string          `json:"last_run_id,omitempty" jsonschema:"see dataport_notebook_runs"`
 	LastRunAt    int64           `json:"last_run_at,omitempty"`
 	LastStatus   string          `json:"last_status,omitempty"`
@@ -47,7 +48,7 @@ type mcpSchedule struct {
 type mcpScheduleMail struct {
 	Success        bool   `json:"success,omitempty" jsonschema:"email notify_emails about completed runs too"`
 	Subject        string `json:"subject,omitempty" jsonschema:"Go template for the subject when a run fails; empty for the standard one"`
-	Text           string `json:"text,omitempty" jsonschema:"Go template for the text when a run fails. Values: .schedule.name, .schedule.cron, .notebook.name, .notebook.path, .run_as, .time, .url, .inputs.NAME, .run.id, .run.status, .run.error, .run.duration_ms and the list .run.cells with path, connection, status, error, rows, duration_ms, requests, failed_requests"`
+	Text           string `json:"text,omitempty" jsonschema:"Go template for the text when a run fails. Values: .ok, .attempts, .instance, .schedule.name, .schedule.cron, .notebook.name, .notebook.path, .run_as, .time, .url, .inputs.NAME, .run.id, .run.status, .run.error, .run.duration_ms and the list .run.cells with path, connection, status, error, rows, duration_ms, requests, failed_requests, called_by. {{ if }}, {{ range }} and the functions of SQL templates work; an unknown name is refused when saving. The notebook guide has an example"`
 	SuccessSubject string `json:"success_subject,omitempty" jsonschema:"subject for a completed run"`
 	SuccessText    string `json:"success_text,omitempty" jsonschema:"text for a completed run"`
 	HTML           bool   `json:"html,omitempty" jsonschema:"text and success_text are HTML; printed values are escaped"`
@@ -104,7 +105,7 @@ type deleteScheduleOut struct {
 func toMCPSchedule(v *store.NotebookSchedule) mcpSchedule {
 	return mcpSchedule{
 		ID: v.ID, Name: v.Name, Notebook: v.NotebookPath, Cron: v.CronSpec, Enabled: v.Enabled, Published: v.Published, Inputs: v.Inputs,
-		NotifyEmails: v.NotifyEmails, RunAs: v.RunAsName, EveryRow: v.AllowEveryRow, Mail: mcpScheduleMail(v.NotifyMail), NextRun: scheduleView(v).NextRun,
+		NotifyEmails: v.NotifyEmails, RunAs: v.RunAsName, EveryRow: v.AllowEveryRow, Mail: mcpScheduleMail(v.NotifyMail), NextRun: scheduleView(v).NextRun, NextRuns: nextRuns(v.CronSpec),
 		LastRunID: v.LastRunID, LastRunAt: v.LastRunAt, LastStatus: v.LastRunStatus, LastError: v.LastError,
 		Retries: v.Retries, RetryMinutes: v.RetryMinutes, RetryAt: v.RetryAt, User: v.Username,
 		AlertAfter: v.AlertAfterHours, LastSuccess: v.LastSuccessAt, Overdue: v.Overdue,
@@ -183,7 +184,7 @@ func (s *Server) registerScheduleWriteTools(server *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{Title: "Schedule a notebook", DestructiveHint: &notDestructive, OpenWorldHint: &open},
 		Description: "Run a notebook on a cron schedule as the user, or change one of the user's schedules. Only when the user asked for it. " +
 			"Nobody confirms writes of a scheduled run: production databases and APIs are only written where an administrator allows schedules to on the connection. " +
-			"Publish the notebook first. The user is asked to confirm a schedule that is turned on.",
+			"Publish the notebook first. It also sets who is emailed about failed or completed runs and how those emails are worded. The user is asked to confirm a schedule that is turned on.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in saveScheduleIn) (*mcp.CallToolResult, mcpSchedule, error) {
 		out, err := s.mcpSaveSchedule(ctx, req, in)
 
@@ -511,6 +512,10 @@ func (s *Server) confirmSchedule(ctx context.Context, req *mcp.CallToolRequest, 
 	}
 
 	msg := fmt.Sprintf("Run notebook %q (version %d) on the schedule %q as %s, without asking again?", n.Name, version, want.CronSpec, caller.user.Username)
+	if runs := nextRuns(want.CronSpec); len(runs) > 0 {
+		msg += "\n\nnext runs: " + strings.Join(runs, ", ")
+	}
+
 	title := "Turn the schedule on"
 
 	if !want.Enabled {

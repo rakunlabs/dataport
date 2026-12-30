@@ -1481,6 +1481,8 @@ const tr: Messages = {
     notebook: "Notebook",
     cron: "Cron",
     cronHint: "Örneğin 0 6 * * * (her gün 06:00), @hourly veya CRON_TZ=Europe/Istanbul 0 3 * * 1-5. CRON_TZ yoksa sunucu saati geçerlidir. En kısa aralık bir dakikadır.",
+    nextRuns: "Sonraki çalışmalar",
+    yourTime: "sizin saatinizle: {time}",
     enabled: "Etkin",
     usePublished: "Yayınlanmış sürümü çalıştır",
     published: "Yayınlanmış",

@@ -1458,6 +1458,8 @@ const ko: Messages = {
     notebook: "노트북",
     cron: "Cron",
     cronHint: "예: 0 6 * * * (매일 06:00), @hourly 또는 CRON_TZ=Asia/Seoul 0 3 * * 1-5. CRON_TZ가 없으면 서버 시간이 적용됩니다. 최소 간격은 1분입니다.",
+    nextRuns: "다음 실행 시각",
+    yourTime: "현지 시간: {time}",
     enabled: "사용",
     usePublished: "게시된 버전 실행",
     published: "게시됨",

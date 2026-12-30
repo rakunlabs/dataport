@@ -1458,6 +1458,8 @@ const zhCN: Messages = {
     notebook: "笔记本",
     cron: "Cron",
     cronHint: "例如 0 6 * * *（每天 06:00）、@hourly 或 CRON_TZ=Asia/Shanghai 0 3 * * 1-5。未设置 CRON_TZ 时使用服务器时间。最短间隔为一分钟。",
+    nextRuns: "接下来的运行",
+    yourTime: "您的时间：{time}",
     enabled: "启用",
     usePublished: "运行已发布版本",
     published: "已发布",

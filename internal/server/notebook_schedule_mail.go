@@ -54,8 +54,8 @@ func (f *failureNotice) mailValues() map[string]any {
 
 // cronZone is the time zone a schedule counts in.
 func cronZone(spec string) *time.Location {
-	if name, ok := strings.CutPrefix(strings.TrimSpace(spec), "CRON_TZ="); ok {
-		name, _, _ = strings.Cut(name, " ")
+	first, _, _ := strings.Cut(strings.Join(strings.Fields(spec), " "), " ")
+	if key, name, ok := strings.Cut(first, "="); ok && (key == "CRON_TZ" || key == "TZ") {
 		if zone, err := time.LoadLocation(name); err == nil {
 			return zone
 		}

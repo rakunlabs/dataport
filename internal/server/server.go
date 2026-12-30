@@ -246,6 +246,7 @@ func New(cfg *config.Config, st *store.Store, au *auth.Auth, ci *crypto.Cipher, 
 	user.GET("/notebook-runs", nb(s.allNotebookRuns))
 	user.GET("/notebook-schedules", nb(s.listNotebookSchedules))
 	user.POST("/notebook-schedules", nb(s.saveNotebookSchedule))
+	user.GET("/notebook-schedules/next", nb(s.nextScheduleRuns))
 	user.POST("/notebook-schedules/test-mail", nb(s.testScheduleMail))
 	user.PUT("/notebook-schedules/{schedule}", nb(s.saveNotebookSchedule))
 	user.DELETE("/notebook-schedules/{schedule}", nb(s.deleteNotebookSchedule))
