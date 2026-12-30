@@ -56,6 +56,9 @@ type Sink struct {
 	// CSV file of Columns; no columns send all, by name.
 	Format  string   `json:"format,omitempty"`
 	Columns []string `json:"columns,omitempty"`
+	// Answer lists the dotted paths kept of a JSON answer, such as
+	// payload.nodes; none keeps the start of the answer as it came.
+	Answer []string `json:"answer,omitempty"`
 }
 
 // FormatCSV sends or reads rows as CSV with a header line.
@@ -331,6 +334,14 @@ func (s Sink) validate() error {
 	}
 	if len(s.NullValues) > 20 {
 		return errors.New("at most 20 null values")
+	}
+	if len(s.Answer) > 20 {
+		return errors.New("at most 20 fields of the answer")
+	}
+	for _, p := range s.Answer {
+		if len(p) > 500 || slices.Contains(strings.Split(p, "."), "") {
+			return fmt.Errorf("invalid field of the answer: %q", p)
+		}
 	}
 	return validateHTTPTemplates(s.Path, s.Headers, s.Body)
 }

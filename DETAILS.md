@@ -1043,7 +1043,7 @@ def run(ctx):
   `ok`, `error`, `rows` and `count`; for a sink, `rows` lists its requests with
   their status and answer; for a transfer, `count` is the rows written and `rows`
   the skipped ones. A refused cell does not end the program.
-- `ctx.batches(name, size=1000, data={...})` loops over the rows of a SQL cell
+- `ctx.batches(name, size=1000, data={...}, group_by=None)` loops over the rows of a SQL cell
   chosen under *May run*, `size` at a time, while the database still reads them.
   Only one batch is held in memory, and the server's row limit does not apply,
   as in a transfer:
@@ -1058,6 +1058,12 @@ def run(ctx):
   The query keeps one connection of the pool open during the loop, so the pool
   needs at least two, and a query time limit counts for the whole loop. A read
   that fails ends the program; batches already sent stay.
+
+  `group_by="client_node"` never splits rows with the same value of that column
+  over two batches, which may then be smaller than `size`. Order the query by
+  the column: a group that comes back later, or one larger than `size`, ends
+  the program. A sink splits what it is given by its own *Batch*, so set that to
+  at least `size`.
 - `ctx.state` is a dict for values of your own that the notebook remembers between
   runs. It is saved when the whole run completes, or at once by
   `ctx.save_state()`; a previewed run saves nothing. All programs and schedules
@@ -1126,6 +1132,13 @@ quotes. Loops are not available; `{{ .rows | json }}` writes the list.
   requests, so the API can keep a group in one transaction. A group larger
   than the batch is an error.
 - **Send as null** lists texts sent as JSON `null`, such as `["", "null"]`.
+- **Keep of the answer** lists fields of the API's JSON answer, such as
+  `payload.nodes, payload.errors`. The result then holds only these, nested as
+  in the answer, and fields that are missing are left out. Without it the
+  first 64 KiB of an answer are kept, so a longer one cannot be read with
+  `json.decode`. An answer may have the size of the notebook's result budget;
+  a longer one, or one that is not JSON, is kept as its first 64 KiB. A refused
+  request always keeps the API's own message.
 - The first refused request stops the cell and shows the API's own answer,
   unless *Continue after a refused request* is on; the cell fails either way.
 

@@ -24,8 +24,8 @@ import (
 const (
 	// maxHTTPBatches is how many requests the run history lists.
 	maxHTTPBatches = 200
-	// An answer to a sink is kept up to maxSinkAnswer in the result, and up
-	// to maxHTTPError in an error message.
+	// An answer to a sink is kept up to maxSinkAnswer in the result, unless
+	// the sink names the fields to keep, and up to maxHTTPError in an error message.
 	maxSinkAnswer = 64 << 10
 	maxHTTPError  = 4 << 10
 	// A preview shows the first requests, each cut to a readable length.
@@ -180,6 +180,61 @@ func answerError(req notebook.HTTPRequest, res *datastore.APIResponse) error {
 		body = http.StatusText(res.Status)
 	}
 	return fmt.Errorf("%s %s answered %d: %s", req.Method, req.Path, res.Status, body)
+}
+
+// keptAnswer is what the result keeps of the answer to a sink: the fields
+// at paths, in their place, or else the start of the text. The API has taken
+// the rows by then, so an answer without the fields is no error.
+func keptAnswer(res *datastore.APIResponse, paths []string) string {
+	if len(paths) > 0 && res.OK() && !res.Truncated {
+		if answer, err := decodeAnswer(res.Body); err == nil {
+			if b, err := json.Marshal(pick(answer, paths)); err == nil {
+				return string(b)
+			}
+		}
+	}
+	body, cut := res.Body, res.Truncated
+	if len(body) > maxSinkAnswer {
+		body, cut = body[:maxSinkAnswer], true
+	}
+	text := strings.ToValidUTF8(string(body), "")
+	if cut {
+		text += "…"
+	}
+	return text
+}
+
+// pick copies the values at dotted paths, leaving out those that are not
+// there.
+func pick(answer any, paths []string) map[string]any {
+	out := map[string]any{}
+	// The shortest first: a path below one already copied adds nothing.
+	paths = slices.Clone(paths)
+	slices.SortStableFunc(paths, func(a, b string) int { return strings.Count(a, ".") - strings.Count(b, ".") })
+next:
+	for _, path := range paths {
+		v, ok := at(answer, path)
+		if !ok {
+			continue
+		}
+		parts := strings.Split(path, ".")
+		for i := range parts {
+			if slices.Contains(paths, strings.Join(parts[:i], ".")) {
+				continue next
+			}
+		}
+		m := out
+		for _, part := range parts[:len(parts)-1] {
+			child, ok := m[part].(map[string]any)
+			if !ok {
+				child = map[string]any{}
+				m[part] = child
+			}
+			m = child
+		}
+		m[parts[len(parts)-1]] = v
+	}
+	return out
 }
 
 // maxHTTPPages bounds the pages one source cell reads.
@@ -497,16 +552,17 @@ func (s *Server) sendHTTP(ctx context.Context, user *store.User, cell notebook.C
 		{Name: "request"}, {Name: "path"}, {Name: "status"}, {Name: "rows"}, {Name: "duration_ms"}, {Name: "response"},
 	}}
 	kept, budget := 0, s.notebookCfg().MaxOutputBytes/2
+	limit := int64(maxSinkAnswer)
+	if len(cell.Sink.Answer) > 0 {
+		limit = max(limit, int64(s.notebookCfg().MaxOutputBytes))
+	}
 	var first error
 	start := time.Now()
 	for i, r := range requests {
-		res, b, err := s.callHTTP(ctx, api, c, cell, r, maxSinkAnswer)
+		res, b, err := s.callHTTP(ctx, api, c, cell, r, limit)
 		answer := ""
 		if err == nil {
-			answer = strings.ToValidUTF8(string(res.Body), "")
-			if res.Truncated {
-				answer += "…"
-			}
+			answer = keptAnswer(res, cell.Sink.Answer)
 			if !res.OK() {
 				err = answerError(r, res)
 			}

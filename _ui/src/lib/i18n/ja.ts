@@ -1535,6 +1535,8 @@ const ja: Messages = {
     groupBy: 'この列ごとにまとめる',
     nullValues: 'null として送信 (JSON リスト)',
     continueOnError: '拒否されたリクエストの後も続行',
+    sinkAnswer: '応答から保存する JSON フィールド',
+    sinkAnswerHint: 'API の応答のうち、これらのフィールドだけを保存します。空の場合は先頭の 64 KiB を保存します。',
     sinkFrom: '送信する行',
     sinkFromQuery: 'このセルの SQL',
     sinkHint: 'パス、ヘッダー、ボディは .data、.cells、.user、.rows を使えるテンプレートです。バッチが 1 の場合、行は .row です。値はボディに JSON として書き込まれるため、引用符で囲まないでください。最初のリクエストの前にすべての行を読み取ります。各リクエストは独立しており、後のリクエストが失敗しても受理済みのものは取り消されません。',

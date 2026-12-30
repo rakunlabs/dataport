@@ -1535,6 +1535,8 @@ const nl: Messages = {
     groupBy: 'Bij elkaar houden per kolom',
     nullValues: 'Als null sturen (JSON-lijst)',
     continueOnError: 'Doorgaan na een geweigerd verzoek',
+    sinkAnswer: 'Van het antwoord bewaren (JSON-velden)',
+    sinkAnswerHint: 'Alleen deze velden van het API-antwoord worden bewaard. Leeg bewaart de eerste 64 KiB.',
     sinkFrom: 'Te sturen rijen',
     sinkFromQuery: 'De SQL van deze cel',
     sinkHint: 'Pad, headers en body zijn sjablonen met .data, .cells, .user en .rows; bij batchgrootte 1 is de rij .row. Waarden worden in de body als JSON geschreven, zet ze dus niet tussen aanhalingstekens. Alle rijen worden vóór het eerste verzoek gelezen. Elk verzoek staat op zichzelf: geaccepteerde worden niet teruggedraaid als een later verzoek mislukt.',

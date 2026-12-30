@@ -136,3 +136,11 @@ func TestCompareRows(t *testing.T) {
 		t.Fatal("missing key column accepted")
 	}
 }
+
+func TestSinkAnswerPaths(t *testing.T) {
+	for path, ok := range map[string]bool{"payload.nodes": true, "created": true, "": false, "a..b": false, ".a": false} {
+		if err := testSinkOf(func(s *Sink) { s.Answer = []string{path} }).validate(); (err == nil) != ok {
+			t.Errorf("%q: %v", path, err)
+		}
+	}
+}

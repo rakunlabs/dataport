@@ -1535,6 +1535,8 @@ const zhTW: Messages = {
     groupBy: '依欄位保持在一起',
     nullValues: '以 null 傳送（JSON 清單）',
     continueOnError: '要求遭拒後繼續',
+    sinkAnswer: '保留回應中的 JSON 欄位',
+    sinkAnswerHint: '只保留 API 回應中的這些欄位。留空則保留前 64 KiB。',
     sinkFrom: '要傳送的列',
     sinkFromQuery: '此儲存格的 SQL',
     sinkHint: '路徑、標頭和本文都是範本，可使用 .data、.cells、.user 和 .rows；批次為 1 時該列為 .row。值在本文中以 JSON 輸出，請勿加引號。第一個要求前會讀取所有列。每個要求各自獨立：後面的要求失敗時，已接受的要求不會復原。',

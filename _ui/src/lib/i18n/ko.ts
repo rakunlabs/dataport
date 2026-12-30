@@ -1535,6 +1535,8 @@ const ko: Messages = {
     groupBy: '이 열 기준으로 함께 유지',
     nullValues: 'null로 보내기 (JSON 목록)',
     continueOnError: '거부된 요청 후에도 계속',
+    sinkAnswer: '응답에서 보관할 JSON 필드',
+    sinkAnswerHint: 'API 응답에서 이 필드만 보관합니다. 비워 두면 처음 64 KiB를 보관합니다.',
     sinkFrom: '보낼 행',
     sinkFromQuery: '이 셀의 SQL',
     sinkHint: '경로, 헤더, 본문은 .data, .cells, .user, .rows를 쓰는 템플릿이며, 배치가 1이면 행은 .row입니다. 값은 본문에 JSON으로 쓰이므로 따옴표로 묶지 마세요. 첫 요청 전에 모든 행을 읽습니다. 각 요청은 독립적이어서, 이후 요청이 실패해도 수락된 요청은 취소되지 않습니다.',

@@ -59,7 +59,7 @@ A notebook is a list of cells. Save it with dataport_save_notebook (every cell, 
 - SQL (connection, sql): reads rows. Set template to bind inputs: {{ param .data.x }}.
 - transfer: SQL rows into a table of another connection, streamed. Prefer it for database to database. With given true it writes the rows a program hands it.
 - request: rows from an HTTP API. Set paging when the API pages its lists, and total when it reports a count.
-- sink: rows to an HTTP API as JSON or CSV. from names the cell whose rows it sends. batch is rows per request.
+- sink: rows to an HTTP API as JSON or CSV. from names the cell whose rows it sends. batch is rows per request. ctx.run gives one row per request with status and response, the answer as text for json.decode. It is cut after 64 KiB, so name the fields you need in answer, such as ["payload.nodes"], when the API answers with a long list.
 - compare: rows of one cell missing in another. check: stop unless a cell has an allowed number of rows. Put a check before anything that deletes.
 - program: Starlark, for reshaping rows, loops, conditions, large tables in batches, and email.
 Use plain cells where they are enough; use a program when there is logic.
@@ -69,7 +69,7 @@ HTTP cells use connections of kind http. dataport_list_connections lists the req
 ## Programs
 Starlark looks like Python but has no import, class, while, try, f-strings or generators. Define run(ctx); return a list of dicts, or None.
 - ctx.cells["name"]: all rows of a cell listed in dependencies.
-- ctx.batches("name", size=1000, data={...}): loop over the rows of a SQL cell in lists of size, read from the database as the loop goes. No row limit applies and only one batch is in memory. Use it for large tables.
+- ctx.batches("name", size=1000, data={...}): loop over the rows of a SQL cell in lists of size, read from the database as the loop goes. No row limit applies and only one batch is in memory. Use it for large tables. With group_by="column" rows with the same value are never split over two lists: order the query by that column first; a group larger than size is an error. Set batch of the sink to at least size, or it splits the list again.
 - ctx.run("name", data={...}, rows=[...]): run a cell now; returns ok, error, rows, count. rows are for a sink or a transfer with given true, which writes them into its table in one transaction; count is then the rows written and rows the skipped ones. A refused request or insert gives ok False and does not stop the program: always check it.
 - ctx.email(to=[...], subject="...", text="...", attachments={"a.csv": csv.encode(rows)}, html="<p>...</p>"): needs email true. html is optional; wrap every value in it with html.escape(value).
 - ctx.state: a dict of values kept between runs, saved when the whole run completes or by ctx.save_state(). Show or reset it with dataport_notebook_state. To load only new rows ask the target instead, as below; use state only when the target cannot tell.

@@ -435,3 +435,75 @@ func TestFailedProgramHasResultList(t *testing.T) {
 		t.Fatalf("the workspace reads a list: %+v", r)
 	}
 }
+
+func TestProgramReadsKeptAnswer(t *testing.T) {
+	env := newMCPEnv(t, "")
+	env.srv.cfg.Notebook.Programs = true
+	items := strings.Repeat(`{"id":"node","status":"created"},`, 20000)
+	answer := `{"payload":{"nodes":{"created":9007199254740993,"terminated":2},"items":[` + strings.TrimSuffix(items, ",") + `]}}`
+	status := http.StatusOK
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer api.Close()
+	target := addAPI(t, env, "api", api.URL, nil)
+	sink := givenSink(target)
+	sink.Answer = []string{"payload.nodes", "payload.nodes.created", "payload.missing"}
+	push := notebook.Cell{Path: "push", Manual: true, Write: true, Sink: sink}
+	n := saveNote(t, env, "kept", push, programCell(`def run(ctx):
+    res = ctx.run("push", rows=[{"id": 1}])
+    return [{"ok": res.ok, "text": res.rows[0]["response"], "created": json.decode(res.rows[0]["response"])["payload"]["nodes"]["created"] if res.ok else 0}]`, false, "push"))
+	row := func(out notebookResult) []any { return out.Cells[len(out.Cells)-1].Result.Results[0].Rows[0] }
+	out := runNote(t, env, n, notebookRunRequest{}, 200)
+	if r := row(out); r[2] != `{"payload":{"nodes":{"created":9007199254740993,"terminated":2}}}` {
+		t.Fatalf("%+v", r)
+	}
+
+	// A refusal keeps the API's own text, cut as before.
+	status = http.StatusUnprocessableEntity
+	out = runNote(t, env, n, notebookRunRequest{}, 200)
+	if r := row(out); r[1] != false || !strings.HasPrefix(r[2].(string), `{"payload"`) || len(r[2].(string)) != maxSinkAnswer+len("…") {
+		t.Fatalf("%+v", r[1])
+	}
+
+	// So does an answer that is not JSON; the rows were taken.
+	status, answer = http.StatusOK, "done"
+	n.Document.Cells[1].Program.Code = "def run(ctx):\n  res = ctx.run('push', rows=[{'id': 1}])\n  return [{'ok': res.ok, 'text': res.rows[0]['response']}]"
+	if err := env.st.SaveNotebook(context.Background(), &n); err != nil {
+		t.Fatal(err)
+	}
+	if r := row(runNote(t, env, n, notebookRunRequest{}, 200)); r[0] != true || r[1] != "done" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestProgramBatchesByGroup(t *testing.T) {
+	env := newMCPEnv(t, "")
+	env.srv.cfg.Notebook.Programs = true
+	shop := mustConnection(t, env.st, env.alice, "shop").ID
+	for name, c := range map[string]struct{ groups, args, want, err string }{
+		"whole groups": {"a a b b b c d d", "size=4, group_by='g'", "aa|bbbc|dd", ""},
+		"full group":   {"a a a b b b", "size=3, group_by='g'", "aaa|bbb", ""},
+		"last row":     {"a a b", "size=2, group_by='g'", "aa|b", ""},
+		"one each":     {"a b c", "size=1, group_by='g'", "a|b|c", ""},
+		"no group":     {"a a b b b c", "size=4", "aabb|bc", ""},
+		"too large":    {"a b b b", "size=2, group_by='g'", "", "more rows than the size of 2"},
+		"not ordered":  {"a b a", "size=2, group_by='g'", "", "order the query by g"},
+		"no column":    {"a", "group_by='x'", "", "group column not found: x"},
+	} {
+		sql := "SELECT '" + strings.ReplaceAll(c.groups, " ", "' AS g UNION ALL SELECT '") + "' AS g"
+		n := saveNote(t, env, strings.ReplaceAll(name, " ", "-"), notebook.Cell{Path: "source", Manual: true, ConnectionID: shop, SQL: sql},
+			programCell("def run(ctx):\n  return [{'got': '|'.join([''.join([r['g'] for r in rows]) for rows in ctx.batches('source', "+c.args+")])}]", false, "source"))
+		if c.err != "" {
+			if out := runNote(t, env, n, notebookRunRequest{}, 422); !strings.Contains(out.Error, c.err) {
+				t.Errorf("%s: %s", name, out.Error)
+			}
+			continue
+		}
+		out := runNote(t, env, n, notebookRunRequest{}, 200)
+		if got := out.Cells[len(out.Cells)-1].Result.Results[0].Rows[0][0]; got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

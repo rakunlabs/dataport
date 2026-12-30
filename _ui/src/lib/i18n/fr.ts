@@ -1535,6 +1535,8 @@ const fr: Messages = {
     groupBy: 'Garder ensemble par colonne',
     nullValues: 'Envoyer comme null (liste JSON)',
     continueOnError: 'Continuer après une requête refusée',
+    sinkAnswer: 'À garder de la réponse (champs JSON)',
+    sinkAnswerHint: 'Seuls ces champs de la réponse de l’API sont gardés. Vide : les 64 premiers Kio.',
     sinkFrom: 'Lignes à envoyer',
     sinkFromQuery: 'Le SQL de cette cellule',
     sinkHint: 'Le chemin, les en-têtes et le corps sont des modèles avec .data, .cells, .user et .rows ; avec un lot de 1, la ligne est .row. Les valeurs sont écrites en JSON dans le corps, ne les mettez pas entre guillemets. Toutes les lignes sont lues avant la première requête. Chaque requête est indépendante : celles acceptées ne sont pas annulées si une suivante échoue.',

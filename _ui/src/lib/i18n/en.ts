@@ -1557,6 +1557,8 @@ const en = {
     groupBy: 'Keep together by column',
     nullValues: 'Send as null (JSON list)',
     continueOnError: 'Continue after a refused request',
+    sinkAnswer: 'Keep of the answer (JSON fields)',
+    sinkAnswerHint: 'Only these fields of the API\'s answer are kept. Empty keeps its first 64 KiB.',
     sinkFrom: 'Rows to send',
     sinkFromQuery: 'This cell\'s SQL',
     sinkHint: 'Path, headers and body are templates with .data, .cells, .user and .rows; with a batch of 1 the row is .row. Values print as JSON in the body, so do not quote them. All rows are read before the first request, and each request stands alone: accepted ones are not undone when a later one fails.',

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"html"
 	"iter"
 	"maps"
@@ -102,8 +103,9 @@ type ProgramHost interface {
 	// nil, are the rows a sink sends.
 	Call(path string, data map[string]any, rows *[]map[string]any) (CallResult, error)
 	// Batches reads a SQL cell in lists of at most size rows, while it is
-	// looped over.
-	Batches(path string, data map[string]any, size int) iter.Seq2[[]map[string]any, error]
+	// looped over. groupBy, when set, names a column whose equal values
+	// stay in one list.
+	Batches(path string, data map[string]any, size int, groupBy string) iter.Seq2[[]map[string]any, error]
 	Email(m Email) error
 	// State takes what the program remembers: now, or once the run
 	// completed.
@@ -216,6 +218,39 @@ func callData(data *starlark.Dict) (map[string]any, error) {
 	return out, nil
 }
 
+// Groups finds where the groups of rows read in order begin.
+type Groups struct {
+	column string
+	seed   maphash.Seed
+	last   string
+	// seen holds hashes, as a long read may have many groups.
+	seen map[uint64]struct{}
+}
+
+func NewGroups(column string) *Groups {
+	return &Groups{column: column, seed: maphash.MakeSeed(), seen: map[uint64]struct{}{}}
+}
+
+// Begins reports whether row is the first of its group. A group that comes
+// back after another one is an error, as its rows would be split.
+func (g *Groups) Begins(row map[string]any) (bool, error) {
+	v, ok := row[g.column]
+	if !ok {
+		return false, fmt.Errorf("group column not found: %s", g.column)
+	}
+	key := keyText(v)
+	if len(g.seen) > 0 && key == g.last {
+		return false, nil
+	}
+	h := maphash.String(g.seed, key)
+	if _, ok := g.seen[h]; ok {
+		return false, fmt.Errorf("the rows of group %s = %v are not together; order the query by %s", g.column, v, g.column)
+	}
+	g.seen[h] = struct{}{}
+	g.last = key
+	return true, nil
+}
+
 // batches is what ctx.batches gives: each loop over it reads anew.
 type batches struct {
 	thread *starlark.Thread
@@ -317,8 +352,8 @@ func (p Program) context(in ProgramInput, host ProgramHost, state *programState)
 	read := func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var path string
 		var data *starlark.Dict
-		size := 1000
-		if err := starlark.UnpackArgs(b.Name(), args, kwargs, "cell", &path, "size?", &size, "data?", &data); err != nil {
+		size, groupBy := 1000, ""
+		if err := starlark.UnpackArgs(b.Name(), args, kwargs, "cell", &path, "size?", &size, "data?", &data, "group_by??", &groupBy); err != nil {
 			return nil, err
 		}
 		if !slices.Contains(p.Calls, path) {
@@ -331,7 +366,7 @@ func (p Program) context(in ProgramInput, host ProgramHost, state *programState)
 		if err != nil {
 			return nil, err
 		}
-		return &batches{thread, state, host.Batches(path, with, size)}, nil
+		return &batches{thread, state, host.Batches(path, with, size, groupBy)}, nil
 	}
 	email := func(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		var m Email

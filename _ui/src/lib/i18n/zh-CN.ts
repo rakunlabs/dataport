@@ -1535,6 +1535,8 @@ const zhCN: Messages = {
     groupBy: '按列保持在一起',
     nullValues: '作为 null 发送（JSON 列表）',
     continueOnError: '请求被拒绝后继续',
+    sinkAnswer: '保留响应中的 JSON 字段',
+    sinkAnswerHint: '只保留 API 响应中的这些字段。留空则保留前 64 KiB。',
     sinkFrom: '要发送的行',
     sinkFromQuery: '此单元格的 SQL',
     sinkHint: '路径、请求头和正文都是模板，可使用 .data、.cells、.user 和 .rows；批量为 1 时该行为 .row。值在正文中以 JSON 输出，请勿加引号。首个请求前会读取所有行。每个请求相互独立：后面的请求失败时，已接受的请求不会撤销。',

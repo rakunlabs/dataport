@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -365,7 +366,8 @@ func TestTransactionsAndCancel(t *testing.T) {
 	}
 
 	select {
-	case <-errs:
+	case err := <-errs:
+		t.Logf("cancelled query: %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancelled query did not stop")
 	}
@@ -439,15 +441,37 @@ func TestProxyReachesTheOwner(t *testing.T) {
 	_, rs, _ := setup(t, 2)
 	ctx := context.Background()
 
+	// A proxy that hangs up on everyone. A closed port would not do: some
+	// systems, such as WSL, drop the packets instead of refusing them, and a
+	// timeout does not name the proxy.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			_ = conn.Close()
+		}
+	}()
+
+	addr := ln.Addr().String()
+
 	ci, _ := crypto.New("shared")
-	sealed, _ := ci.Encrypt("socks5://127.0.0.1:1")
+	sealed, _ := ci.Encrypt("socks5://" + addr)
 
 	c := &store.Connection{ID: "P", Name: "p", DBType: "postgres", Host: "127.0.0.1", Port: 1, Database: "x", Username: "u", ProxyEnc: sealed, UpdatedAt: 1}
 
 	// The first replica owns the pool; the second forwards to it. Without
 	// an unseal function the owner refuses the proxy instead of
 	// connecting around it.
-	_, err := rs[0].r.Execute(ctx, c, "pw", engine.ExecRequest{SQL: "SELECT 1", ReadOnly: true})
+	_, err = rs[0].r.Execute(ctx, c, "pw", engine.ExecRequest{SQL: "SELECT 1", ReadOnly: true})
 	if err == nil || !strings.Contains(err.Error(), "proxy") {
 		t.Fatalf("owner without unseal: %v", err)
 	}
@@ -463,7 +487,7 @@ func TestProxyReachesTheOwner(t *testing.T) {
 	}
 
 	_, err = rs[1].r.Execute(ctx, c, "pw", engine.ExecRequest{SQL: "SELECT 1", ReadOnly: true})
-	if err == nil || !strings.Contains(err.Error(), "through the proxy 127.0.0.1:1") {
+	if err == nil || !strings.Contains(err.Error(), "through the proxy "+addr) {
 		t.Fatalf("forwarded with a proxy: %v (the owner must dial through the proxy)", err)
 	}
 

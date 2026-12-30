@@ -1535,6 +1535,8 @@ const de: Messages = {
     groupBy: 'Nach Spalte zusammenhalten',
     nullValues: 'Als null senden (JSON-Liste)',
     continueOnError: 'Nach abgelehnter Anfrage fortfahren',
+    sinkAnswer: 'Von der Antwort behalten (JSON-Felder)',
+    sinkAnswerHint: 'Nur diese Felder der API-Antwort werden behalten. Leer behält die ersten 64 KiB.',
     sinkFrom: 'Zu sendende Zeilen',
     sinkFromQuery: 'SQL dieser Zelle',
     sinkHint: 'Pfad, Header und Body sind Vorlagen mit .data, .cells, .user und .rows; bei Batchgröße 1 ist die Zeile .row. Werte werden im Body als JSON ausgegeben, also nicht in Anführungszeichen setzen. Alle Zeilen werden vor der ersten Anfrage gelesen. Jede Anfrage steht für sich: Angenommene werden nicht rückgängig gemacht, wenn eine spätere fehlschlägt.',

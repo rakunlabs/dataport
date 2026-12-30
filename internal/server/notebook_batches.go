@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/rakunlabs/dataport/internal/engine"
@@ -27,9 +28,9 @@ func (h *programHost) inputs(data map[string]any) (map[string]any, error) {
 
 // Batches reads a SQL cell while the program loops over it. The query stays
 // open between the batches, and only one of them is held.
-func (h *programHost) Batches(target string, data map[string]any, size int) iter.Seq2[[]map[string]any, error] {
+func (h *programHost) Batches(target string, data map[string]any, size int, groupBy string) iter.Seq2[[]map[string]any, error] {
 	return func(yield func([]map[string]any, error) bool) {
-		err := h.stream(target, data, size, func(rows []map[string]any) bool { return yield(rows, nil) })
+		err := h.stream(target, data, size, groupBy, func(rows []map[string]any) bool { return yield(rows, nil) })
 		if err != nil {
 			yield(nil, fmt.Errorf("cell %s: %w", target, err))
 		}
@@ -38,7 +39,7 @@ func (h *programHost) Batches(target string, data map[string]any, size int) iter
 
 // stream returns nil when the loop stopped, after which want may not be
 // called again.
-func (h *programHost) stream(target string, data map[string]any, size int, want func([]map[string]any) bool) error {
+func (h *programHost) stream(target string, data map[string]any, size int, groupBy string, want func([]map[string]any) bool) error {
 	x, ctx := h.x, h.ctx
 	cell, ok := cellByPath(x.doc, target)
 	if !ok || cell.Write || !cell.HasSQL() {
@@ -67,7 +68,7 @@ func (h *programHost) stream(target string, data map[string]any, size int, want 
 	cr := notebookCellResult{Path: target, CalledBy: h.cell.Path, Status: "completed", StartedAt: start.UnixMilli()}
 	x.begin(&cr)
 	stopped := false
-	err = h.query(ctx, cell, sc, &cr, size, func(rows []map[string]any) bool {
+	err = h.query(ctx, cell, sc, &cr, size, groupBy, func(rows []map[string]any) bool {
 		stopped = !want(rows)
 		return !stopped
 	})
@@ -86,7 +87,7 @@ func (h *programHost) stream(target string, data map[string]any, size int, want 
 	return err
 }
 
-func (h *programHost) query(ctx context.Context, cell notebook.Cell, sc notebookScope, cr *notebookCellResult, size int, want func([]map[string]any) bool) error {
+func (h *programHost) query(ctx context.Context, cell notebook.Cell, sc notebookScope, cr *notebookCellResult, size int, groupBy string, want func([]map[string]any) bool) error {
 	x, s := h.x, h.x.s
 	fresh, access, err := x.access(ctx, cell, sc.req.Preview)
 	if err != nil {
@@ -134,11 +135,41 @@ func (h *programHost) query(ctx context.Context, cell notebook.Cell, sc notebook
 		}
 		return nil
 	}
+	var groups *notebook.Groups
+	if groupBy != "" {
+		groups = notebook.NewGroups(groupBy)
+	}
+	// group is where the last group of the batch begins. Whether it is whole
+	// shows only with the row after it, so a batch goes out one row late.
+	group := 0
+	addGrouped := func(m map[string]any) error {
+		begins, err := groups.Begins(m)
+		if err != nil {
+			return err
+		}
+		if begins {
+			group = len(batch)
+		}
+		if batch = append(batch, m); len(batch) <= size {
+			return nil
+		}
+		if group == 0 {
+			return fmt.Errorf("group %s = %v has more rows than the size of %d", groupBy, m[groupBy], size)
+		}
+		rest := slices.Clone(batch[group:])
+		batch = batch[:group]
+		err = flush()
+		batch, group = rest, 0
+		return err
+	}
 	start := time.Now()
 	err = s.engine.StreamQuery(ctx, c, access.srcPassword, engine.QueryTransferRequest{SQL: sql, Args: args, SourceTimeout: s.runTimeout(c, cell.TimeoutSec)}, func(columns []string, row []any) error {
 		m := make(map[string]any, len(columns))
 		for i, name := range columns {
 			m[name] = engine.GridValue(row[i])
+		}
+		if groups != nil {
+			return addGrouped(m)
 		}
 		if batch = append(batch, m); len(batch) < size {
 			return nil

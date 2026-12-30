@@ -136,7 +136,7 @@ func (s *Server) toMCPNotebook(ctx context.Context, caller *mcpCaller, n *store.
 			mc.Sink = &mcpSink{
 				Connection: name(h.ConnectionID), From: h.From, Method: h.Method, Path: h.Path, Headers: h.Headers, Body: h.Body,
 				Batch: h.Batch, GroupBy: h.GroupBy, NullValues: h.NullValues, ContinueOnError: h.ContinueOnError,
-				Given: h.Given, Format: h.Format, Columns: h.Columns,
+				Given: h.Given, Format: h.Format, Columns: h.Columns, Answer: h.Answer,
 			}
 		}
 
@@ -245,7 +245,7 @@ func (s *Server) fromMCPDocument(ctx context.Context, caller *mcpCaller, existin
 			c.Sink = &notebook.Sink{
 				From: strings.TrimSpace(h.From), Method: strings.ToUpper(h.Method), Path: h.Path, Headers: h.Headers, Body: h.Body,
 				Batch: h.Batch, GroupBy: h.GroupBy, NullValues: h.NullValues, ContinueOnError: h.ContinueOnError,
-				Given: h.Given, Format: h.Format, Columns: h.Columns,
+				Given: h.Given, Format: h.Format, Columns: h.Columns, Answer: h.Answer,
 			}
 
 			if c.Sink.Method == "" {

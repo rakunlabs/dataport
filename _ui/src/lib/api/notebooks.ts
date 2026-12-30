@@ -41,6 +41,8 @@ export interface NotebookSink {
   batch: number; group_by?: string; null_values?: string[]; continue_on_error?: boolean;
   // given: the rows come from the program that calls the cell.
   given?: boolean; format?: 'csv'; columns?: string[];
+  // answer: dotted paths kept of the API's JSON answer.
+  answer?: string[];
 }
 // A request reads rows from an HTTP API; rows is the path of the list.
 export interface NotebookRequest { path: string; headers?: Record<string, string>; rows?: string; paging?: NotebookPaging; total?: string; format?: 'csv' }
@@ -221,7 +223,7 @@ export function setCellType(c: NotebookCell, type: NotebookCellType, api = '') {
 const programStart = `def run(ctx):
     # ctx.cells["name"]: rows of a cell read here, ctx.data: parameters
     # ctx.run("name", data={...}, rows=[...]): runs a cell chosen below
-    # ctx.batches("name", size=1000): loops over a large SQL cell
+    # ctx.batches("name", size=1000, group_by="column"): loops over a large SQL cell
     # ctx.state["key"]: a value of your own, kept for the next run
     # ctx.email(to=[...], subject="...", text="...", attachments={"a.csv": csv.encode(rows)}, html="<p>...</p>")
     rows = []

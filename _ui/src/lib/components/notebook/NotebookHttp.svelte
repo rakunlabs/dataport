@@ -114,6 +114,7 @@
         <label class={field}>{t('notebook.nullValues')}<input class="input font-mono text-xs {nullError ? 'border-danger' : ''}" aria-invalid={nullError} value={nullText(sink.null_values)} placeholder={'["", "null"]'} onchange={(e) => setNulls(e.currentTarget.value)} /></label>
         {@render headers(sink)}
       </div>
+      <label class={field} title={t('notebook.sinkAnswerHint')}>{t('notebook.sinkAnswer')}<input class="input font-mono text-xs" value={sink.answer?.join(', ') ?? ''} placeholder="payload.nodes, payload.errors" onchange={(e) => { const list = e.currentTarget.value.split(',').map((x) => x.trim()).filter(Boolean); sink.answer = list.length ? list : undefined; onchange(); }} /></label>
       <label class="flex items-center gap-1.5"><input type="checkbox" checked={!!sink.continue_on_error} onchange={(e) => { sink.continue_on_error = e.currentTarget.checked || undefined; onchange(); }} />{t('notebook.continueOnError')}</label>
       <p class="hint">{t('notebook.sinkHint')}</p>
     </fieldset>

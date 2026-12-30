@@ -1535,6 +1535,8 @@ const es: Messages = {
     groupBy: 'Mantener juntas por columna',
     nullValues: 'Enviar como null (lista JSON)',
     continueOnError: 'Continuar tras una petición rechazada',
+    sinkAnswer: 'Conservar de la respuesta (campos JSON)',
+    sinkAnswerHint: 'Solo se conservan estos campos de la respuesta de la API. Vacío: los primeros 64 KiB.',
     sinkFrom: 'Filas que se envían',
     sinkFromQuery: 'El SQL de esta celda',
     sinkHint: 'La ruta, las cabeceras y el cuerpo son plantillas con .data, .cells, .user y .rows; con un lote de 1 la fila es .row. Los valores se escriben como JSON en el cuerpo, así que no los entrecomilles. Todas las filas se leen antes de la primera petición. Cada petición es independiente: las aceptadas no se deshacen si falla una posterior.',

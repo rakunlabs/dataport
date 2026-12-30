@@ -22,7 +22,7 @@ func (f *fakeHost) Call(path string, data map[string]any, rows *[]map[string]any
 	return CallResult{OK: path != "bad", Error: "refused", Rows: []map[string]any{{"id": int64(1)}}, Count: 1}, nil
 }
 
-func (f *fakeHost) Batches(path string, data map[string]any, size int) iter.Seq2[[]map[string]any, error] {
+func (f *fakeHost) Batches(path string, data map[string]any, size int, groupBy string) iter.Seq2[[]map[string]any, error] {
 	return func(yield func([]map[string]any, error) bool) {
 		defer func() { f.calls = append(f.calls, "closed") }()
 		for i := range 3 {
@@ -30,7 +30,7 @@ func (f *fakeHost) Batches(path string, data map[string]any, size int) iter.Seq2
 				yield(nil, errors.New("connection lost"))
 				return
 			}
-			if !yield([]map[string]any{{"i": int64(i), "size": int64(size)}}, nil) {
+			if !yield([]map[string]any{{"i": int64(i), "size": int64(size), "group": groupBy}}, nil) {
 				return
 			}
 		}
@@ -197,14 +197,14 @@ func TestProgramBatches(t *testing.T) {
 	p := Program{Calls: []string{"big", "bad"}, Code: `
 def run(ctx):
     out = []
-    for rows in ctx.batches("big", size=7):
+    for rows in ctx.batches("big", size=7, group_by="g"):
         out.extend(rows)
-    for rows in ctx.batches("big"):
+    for rows in ctx.batches("big", group_by=None):
         break
     return out
 `}
 	rows, _, h, err := runProgram(t, p, ProgramInput{})
-	if err != nil || len(rows) != 3 || rows[2]["i"] != int64(2) || rows[0]["size"] != int64(7) || len(h.calls) != 2 {
+	if err != nil || len(rows) != 3 || rows[2]["i"] != int64(2) || rows[0]["size"] != int64(7) || rows[0]["group"] != "g" || len(h.calls) != 2 {
 		t.Fatal(rows, err, h.calls)
 	}
 	// A failed read ends the program there: nothing after the loop runs.

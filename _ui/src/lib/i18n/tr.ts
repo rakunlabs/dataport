@@ -1558,6 +1558,8 @@ const tr: Messages = {
     groupBy: 'Bu kolona göre birlikte tut',
     nullValues: 'null olarak gönder (JSON listesi)',
     continueOnError: 'Reddedilen istekten sonra devam et',
+    sinkAnswer: 'Cevaptan saklanacak JSON alanları',
+    sinkAnswerHint: 'API cevabının yalnızca bu alanları saklanır. Boşsa ilk 64 KiB saklanır.',
     sinkFrom: 'Gönderilecek satırlar',
     sinkFromQuery: 'Bu hücrenin SQL\'i',
     sinkHint: 'Yol, header\'lar ve gövde birer şablondur: .data, .cells, .user ve .rows kullanılabilir; batch 1 ise satır .row olur. Değerler gövdeye JSON olarak yazılır, tırnak içine almayın. İlk istekten önce tüm satırlar okunur. Her istek bağımsızdır: sonraki bir istek hata alırsa kabul edilmiş olanlar geri alınmaz.',

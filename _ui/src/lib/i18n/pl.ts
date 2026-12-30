@@ -1535,6 +1535,8 @@ const pl: Messages = {
     groupBy: 'Trzymaj razem według kolumny',
     nullValues: 'Wysyłaj jako null (lista JSON)',
     continueOnError: 'Kontynuuj po odrzuconym żądaniu',
+    sinkAnswer: 'Zachowaj z odpowiedzi (pola JSON)',
+    sinkAnswerHint: 'Zachowywane są tylko te pola odpowiedzi API. Puste: pierwsze 64 KiB.',
     sinkFrom: 'Wiersze do wysłania',
     sinkFromQuery: 'SQL tej komórki',
     sinkHint: 'Ścieżka, nagłówki i treść to szablony z .data, .cells, .user i .rows; przy partii 1 wiersz to .row. Wartości w treści są zapisywane jako JSON, więc nie ujmuj ich w cudzysłowy. Wszystkie wiersze są czytane przed pierwszym żądaniem. Każde żądanie jest niezależne: przyjęte nie są cofane, gdy późniejsze się nie powiedzie.',
