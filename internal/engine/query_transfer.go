@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -19,6 +21,12 @@ type QueryTransferRequest struct {
 	SQL    string
 	Args   []any
 	Target notebook.Transfer
+	// Given transfers Rows, values of Columns, instead of a query's; there is
+	// no source connection then. Their values are plain ones, which are
+	// turned into the types of the target columns.
+	Given   bool
+	Columns []string
+	Rows    [][]any
 	// SourceTimeout limits the source query, Timeout the target session.
 	SourceTimeout time.Duration
 	Timeout       time.Duration
@@ -52,8 +60,24 @@ func (m *Manager) QueryTransfer(ctx context.Context, src *store.Connection, srcP
 	return m.QueryTransferFrom(ctx, src, m.QuerySource(src, srcPassword, req), dst, dstPassword, req)
 }
 
+// StreamQuery runs one read-only query and calls fn with every row as it is
+// read; an error of fn ends the query.
+func (m *Manager) StreamQuery(ctx context.Context, c *store.Connection, password string, req QueryTransferRequest, fn func(columns []string, row []any) error) error {
+	return EachRow(ctx, m.QuerySource(c, password, req), fn)
+}
+
+// EachRow calls fn with every row of a source.
+func EachRow(ctx context.Context, source QueryRows, fn func(columns []string, row []any) error) error {
+	return source(ctx, func(_ context.Context, columns []string, rows func(RowFunc) error) error {
+		return rows(func(row []any) error { return fn(columns, row) })
+	})
+}
+
 // QuerySource reads the source query of req from c on this instance.
 func (m *Manager) QuerySource(src *store.Connection, srcPassword string, req QueryTransferRequest) QueryRows {
+	if req.Given {
+		return givenRows(req)
+	}
 	return func(ctx context.Context, fn func(ctx context.Context, targets []string, rows func(RowFunc) error) error) error {
 		sd, err := DriverFor(src)
 		if err != nil {
@@ -102,40 +126,12 @@ func (m *Manager) QuerySource(src *store.Connection, srcPassword string, req Que
 				types[i] = columnTypeName(t)
 			}
 			convert := converterFor(sd)
-			mappings, err := transferMappings(req.Target, columns)
+			plan, err := planMappings(req.Target, columns)
 			if err != nil {
 				return err
 			}
-			indexes, transforms, targets := make([]int, len(mappings)), make([]*template.Template, len(mappings)), make([]string, len(mappings))
-			for i, mapping := range mappings {
-				indexes[i] = -1
-				for j, col := range columns {
-					if col == mapping.Source {
-						if indexes[i] != -1 {
-							return errors.New("ambiguous source column " + col)
-						}
-						indexes[i] = j
-					}
-				}
-				if indexes[i] < 0 {
-					return errors.New("source column not found: " + mapping.Source)
-				}
-				targets[i] = mapping.Target
-				if mapping.Template != "" {
-					t, err := template.New("value").Funcs(notebook.TemplateFuncs()).Parse(mapping.Template)
-					if err != nil {
-						return err
-					}
-					if len(t.Templates()) != 1 {
-						return errors.New("mapping templates cannot define templates")
-					}
-					if err := notebook.ValidateMappingTemplate(t.Tree.Root); err != nil { //nolint:staticcheck
-						return err
-					}
-					transforms[i] = t
-				}
-			}
-			return fn(ctx, targets, func(f RowFunc) error {
+			mappings, indexes, transforms := plan.mappings, plan.indexes, plan.transforms
+			return fn(ctx, plan.targets, func(f RowFunc) error {
 				values, pointers := make([]any, len(columns)), make([]any, len(columns))
 				for i := range values {
 					pointers[i] = &values[i]
@@ -178,7 +174,7 @@ func (m *Manager) QueryTransferFrom(ctx context.Context, src *store.Connection, 
 	}
 	// Within one connection the source holds a pooled session while the
 	// target opens a second one; a pool of one would wait forever.
-	if src.ID == dst.ID && poolKey(src) == poolKey(dst) && m.Limits(dst).MaxOpen < 2 {
+	if src != nil && src.ID == dst.ID && poolKey(src) == poolKey(dst) && m.Limits(dst).MaxOpen < 2 {
 		return nil, errors.New("a transfer within one connection needs a pool of at least 2 connections")
 	}
 	start := time.Now()
@@ -190,13 +186,17 @@ func (m *Manager) QueryTransferFrom(ctx context.Context, src *store.Connection, 
 			}
 			// A file database takes one writer and lets no commit pass a
 			// reader of its own, so it cannot read and write itself.
-			if src.ID == dst.ID && (td.Type() == "sqlite" || td.Type() == "duckdb") {
+			if src != nil && src.ID == dst.ID && (td.Type() == "sqlite" || td.Type() == "duckdb") {
 				return errors.New("a transfer within one SQLite or DuckDB database cannot read and write at once; use INSERT … SELECT in a write cell")
 			}
 			// Savepoint syntax is deliberately restricted to tested dialects.
 			skips := req.Target.Skips()
 			if skips && !savepoints[td.Type()] {
 				return errors.New("skipping failed rows is supported on PostgreSQL, MySQL, MariaDB and SQLite targets")
+			}
+			var convert []func(any) any
+			if req.Given {
+				convert = givenConverters(ctx, td, target, req.Target, targets)
 			}
 			return inTransaction(ctx, td, target, req.Timeout, func(run Runner) error {
 				if req.Target.Wipe {
@@ -266,6 +266,9 @@ func (m *Manager) QueryTransferFrom(ctx context.Context, src *store.Connection, 
 					return nil
 				}
 				if err := rows(func(row []any) error {
+					for i, f := range convert {
+						row[i] = f(row[i])
+					}
 					batch = append(batch, row)
 					if len(batch) >= ins.perStmt {
 						return flush()
@@ -454,4 +457,152 @@ func (b *mappingBuffer) Write(p []byte) (int, error) {
 		return 0, errors.New("mapped value exceeds 1 MiB")
 	}
 	return b.Buffer.Write(p)
+}
+
+// mappingPlan says which source column feeds which target column, and how.
+type mappingPlan struct {
+	mappings   []notebook.Mapping
+	indexes    []int
+	transforms []*template.Template
+	targets    []string
+}
+
+func planMappings(target notebook.Transfer, columns []string) (*mappingPlan, error) {
+	mappings, err := transferMappings(target, columns)
+	if err != nil {
+		return nil, err
+	}
+	indexes, transforms, targets := make([]int, len(mappings)), make([]*template.Template, len(mappings)), make([]string, len(mappings))
+	for i, mapping := range mappings {
+		indexes[i] = -1
+		for j, col := range columns {
+			if col == mapping.Source {
+				if indexes[i] != -1 {
+					return nil, errors.New("ambiguous source column " + col)
+				}
+				indexes[i] = j
+			}
+		}
+		if indexes[i] < 0 {
+			return nil, errors.New("source column not found: " + mapping.Source)
+		}
+		targets[i] = mapping.Target
+		if mapping.Template != "" {
+			t, err := template.New("value").Funcs(notebook.TemplateFuncs()).Parse(mapping.Template)
+			if err != nil {
+				return nil, err
+			}
+			if len(t.Templates()) != 1 {
+				return nil, errors.New("mapping templates cannot define templates")
+			}
+			if err := notebook.ValidateMappingTemplate(t.Tree.Root); err != nil { //nolint:staticcheck
+				return nil, err
+			}
+			transforms[i] = t
+		}
+	}
+	return &mappingPlan{mappings, indexes, transforms, targets}, nil
+}
+
+// givenRows is the source of a transfer whose rows come with the request.
+func givenRows(req QueryTransferRequest) QueryRows {
+	return func(ctx context.Context, fn func(ctx context.Context, targets []string, rows func(RowFunc) error) error) error {
+		// No rows have no columns either; the target may still be emptied.
+		if len(req.Rows) == 0 {
+			return fn(ctx, nil, func(RowFunc) error { return nil })
+		}
+		plan, err := planMappings(req.Target, req.Columns)
+		if err != nil {
+			return err
+		}
+		return fn(ctx, plan.targets, func(f RowFunc) error {
+			for n, values := range req.Rows {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				row := make([]any, len(plan.mappings))
+				for i, mapping := range plan.mappings {
+					v := values[plan.indexes[i]]
+					switch v.(type) {
+					case map[string]any, []any:
+						b, err := json.Marshal(v)
+						if err != nil {
+							return err
+						}
+						v = string(b)
+					}
+					if row[i], err = mapTransferValue(v, mapping, plan.transforms[i]); err != nil {
+						return fmt.Errorf("row %d, column %s: %w", n+1, mapping.Source, err)
+					}
+				}
+				if err := f(row); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+}
+
+// givenConverters turn the plain values of given rows into what the drivers
+// bind to the target columns, whose types an empty read tells. Where that
+// fails the values go as they are, and the insert reports what is wrong.
+func givenConverters(ctx context.Context, d Driver, conn *sql.Conn, t notebook.Transfer, columns []string) []func(any) any {
+	if len(columns) == 0 {
+		return nil
+	}
+	quoted := make([]string, len(columns))
+	for i, c := range columns {
+		quoted[i] = d.QuoteIdent(c)
+	}
+	rows, err := conn.QueryContext(ctx, "SELECT "+strings.Join(quoted, ", ")+" FROM "+qualify(d, t.Schema, t.Table)+" WHERE 1 = 0")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close() //nolint:errcheck
+	types, err := rows.ColumnTypes()
+	if err != nil || len(types) != len(columns) {
+		return nil
+	}
+	out := make([]func(any) any, len(types))
+	for i, ct := range types {
+		out[i] = givenValue(d.Type(), columnTypeName(ct))
+	}
+	return out
+}
+
+func givenValue(dbType, colType string) func(any) any {
+	convert := importValue(dbType, colType, false)
+	name := strings.ToLower(strings.TrimSpace(typeArgs.ReplaceAllString(strings.ToLower(colType), "")))
+	family := typeFamily(name)
+	textual := name != "" && (family == "text" || family == "varchar" || family == "char" || family == "json")
+	return func(v any) any {
+		switch x := v.(type) {
+		case string:
+			// Empty text is not NULL here: a program has None for that.
+			if x == "" {
+				return x
+			}
+			if family == "binary" {
+				// Bytes that are no text reach a program as \x and hex.
+				if raw, ok := strings.CutPrefix(x, `\x`); ok {
+					if b, err := hex.DecodeString(raw); err == nil {
+						return b
+					}
+				}
+				return []byte(x)
+			}
+		case time.Time:
+			if textual {
+				return x.Format(time.RFC3339Nano)
+			}
+		case bool, int64, float64:
+			// Some drivers bind no number to a text column.
+			if textual {
+				b, _ := json.Marshal(x)
+				return string(b)
+			}
+		}
+		return convert(v)
+	}
 }

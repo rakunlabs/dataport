@@ -2,7 +2,7 @@
   // Database logos, drawn from SVG files the way DBX does
   // (public/icons/database, from DBX under Apache-2.0; see NOTICE.md there).
   // Types without a logo get a generic database mark.
-  import { Database } from '@lucide/svelte';
+  import { Database, Globe } from '@lucide/svelte';
 
   let { type, size = 14, dialect = '' }: { type: string; size?: number; dialect?: string } = $props();
 
@@ -58,7 +58,7 @@
   />
 {:else}
   <span class="inline-flex shrink-0 items-center justify-center text-muted" style="width:{box}px;height:{box}px" title={type} aria-hidden="true">
-    <Database size={box - 2} />
+    {#if type === 'http'}<Globe size={box - 2} />{:else}<Database size={box - 2} />{/if}
   </span>
 {/if}
 

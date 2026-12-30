@@ -246,6 +246,8 @@ type boundedBuffer struct {
 	bytes.Buffer
 	limit int
 	ctx   context.Context
+	// what names the text in the error; empty is SQL.
+	what string
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
@@ -255,7 +257,11 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 		}
 	}
 	if b.Len()+len(p) > b.limit {
-		return 0, fmt.Errorf("rendered SQL exceeds %d bytes: %w", b.limit, io.ErrShortBuffer)
+		what := b.what
+		if what == "" {
+			what = "SQL"
+		}
+		return 0, fmt.Errorf("rendered %s exceeds %d bytes: %w", what, b.limit, io.ErrShortBuffer)
 	}
 	return b.Buffer.Write(p)
 }

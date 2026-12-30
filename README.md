@@ -41,7 +41,9 @@ what was shared with them, without ever seeing hosts or passwords.
   count, process list, export, import, copy between databases and test data
   generation.
 - **Notebooks:** SQL cells that depend on each other, parameters and safe
-  templates, background runs, and publishing as HTTP endpoints.
+  templates, background runs, schedules, and publishing as HTTP endpoints.
+  Cells can send rows to a REST API, read from one and compare the two;
+  Starlark programs run cells by condition and send email.
 - **MCP:** AI agents work through the same access rules, read-only by default.
 - **Replicas:** with the cluster on, each database pool is opened on one
   replica and the others forward their work to it. *Settings → Cluster* shows

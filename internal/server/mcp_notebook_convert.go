@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -64,7 +65,7 @@ func notebookInScope(n *store.Notebook, scope string) bool {
 
 	for _, d := range docs {
 		for _, c := range d.Cells {
-			if c.ConnectionID != scope || c.Transfer != nil && c.Transfer.ConnectionID != scope {
+			if slices.ContainsFunc(c.Connections(), func(id string) bool { return id != scope }) {
 				return false
 			}
 		}
@@ -98,6 +99,10 @@ func (s *Server) toMCPNotebook(ctx context.Context, caller *mcpCaller, n *store.
 	}
 
 	name := func(id string) string {
+		if id == "" {
+			return ""
+		}
+
 		if v, ok := names[id]; ok {
 			return v
 		}
@@ -111,7 +116,7 @@ func (s *Server) toMCPNotebook(ctx context.Context, caller *mcpCaller, n *store.
 		enabled, output := c.Enabled, c.Output
 		mc := mcpCell{
 			ID: c.ID, Path: c.Path, Description: c.Description, Connection: name(c.ConnectionID), SQL: c.SQL,
-			Enabled: &enabled, Output: &output, Collapsed: c.Collapsed, Template: c.Template, Write: c.Write,
+			Enabled: &enabled, Output: &output, Collapsed: c.Collapsed, Template: c.Template, Write: c.Write, Manual: c.Manual,
 			MaxRows: c.MaxRows, TimeoutSec: c.TimeoutSec, Dependencies: c.Dependencies,
 		}
 
@@ -119,11 +124,41 @@ func (s *Server) toMCPNotebook(ctx context.Context, caller *mcpCaller, n *store.
 			mc.Transfer = &mcpTransfer{
 				Connection: name(t.ConnectionID), Schema: t.Schema, Table: t.Table, Wipe: t.Wipe, Batch: t.Batch,
 				SkipError: t.SkipError, SkipErrors: t.SkipErrors, SkipAll: t.SkipAll, MaxSkipped: t.MaxSkipped, KeepUnmapped: t.KeepUnmapped,
+				Given: t.Given,
 			}
 
 			for _, m := range t.Mappings {
 				mc.Transfer.Mappings = append(mc.Transfer.Mappings, mcpMapping{Source: m.Source, Target: m.Target, SourceType: m.SourceType, Type: m.Type, Nullable: m.Nullable, Template: m.Template, Encoding: m.Encoding})
 			}
+		}
+
+		if h := c.Sink; h != nil {
+			mc.Sink = &mcpSink{
+				Connection: name(h.ConnectionID), From: h.From, Method: h.Method, Path: h.Path, Headers: h.Headers, Body: h.Body,
+				Batch: h.Batch, GroupBy: h.GroupBy, NullValues: h.NullValues, ContinueOnError: h.ContinueOnError,
+				Given: h.Given, Format: h.Format, Columns: h.Columns,
+			}
+		}
+
+		if r := c.Request; r != nil {
+			mc.Request = &mcpRequest{Path: r.Path, Headers: r.Headers, Rows: r.Rows, Total: r.Total, Format: r.Format}
+
+			if p := r.Paging; p != nil {
+				start := p.Start
+				mc.Request.Paging = &mcpPaging{Type: p.Type, Path: p.Path, Param: p.Param, Start: &start}
+			}
+		}
+
+		if d := c.Compare; d != nil {
+			mc.Compare = &mcpCompare{Left: d.Left, Right: d.Right, Keys: d.Keys, AllowEmpty: d.AllowEmpty}
+		}
+
+		if k := c.Check; k != nil {
+			mc.Check = &mcpCheck{From: k.From, Min: k.Min, Max: k.Max, Message: k.Message}
+		}
+
+		if g := c.Program; g != nil {
+			mc.Program = &mcpProgram{Code: g.Code, Calls: g.Calls, Email: g.Email}
 		}
 
 		out.Cells = append(out.Cells, mc)
@@ -193,7 +228,7 @@ func (s *Server) fromMCPDocument(ctx context.Context, caller *mcpCaller, existin
 		c := notebook.Cell{
 			ID: strings.TrimSpace(mc.ID), Path: strings.TrimSpace(mc.Path), Description: mc.Description, SQL: mc.SQL,
 			Enabled: mc.Enabled == nil || *mc.Enabled, Output: mc.Output == nil || *mc.Output,
-			Collapsed: mc.Collapsed, Template: mc.Template, Write: mc.Write, MaxRows: mc.MaxRows,
+			Collapsed: mc.Collapsed, Template: mc.Template, Write: mc.Write, Manual: mc.Manual, MaxRows: mc.MaxRows,
 			TimeoutSec: mc.TimeoutSec, Dependencies: mc.Dependencies,
 		}
 
@@ -205,15 +240,65 @@ func (s *Server) fromMCPDocument(ctx context.Context, caller *mcpCaller, existin
 			c.ID = store.NewID()
 		}
 
-		if c.ConnectionID, err = resolve(mc.Connection, "cell "+c.Path); err != nil {
-			return notebook.Document{}, err
+		if h := mc.Sink; h != nil {
+			c.Write = true
+			c.Sink = &notebook.Sink{
+				From: strings.TrimSpace(h.From), Method: strings.ToUpper(h.Method), Path: h.Path, Headers: h.Headers, Body: h.Body,
+				Batch: h.Batch, GroupBy: h.GroupBy, NullValues: h.NullValues, ContinueOnError: h.ContinueOnError,
+				Given: h.Given, Format: h.Format, Columns: h.Columns,
+			}
+
+			if c.Sink.Method == "" {
+				c.Sink.Method = http.MethodPost
+			}
+
+			if c.Sink.Batch == 0 {
+				c.Sink.Batch = 1000
+			}
+
+			if c.Sink.ConnectionID, err = resolve(h.Connection, "sink of cell "+c.Path); err != nil {
+				return notebook.Document{}, err
+			}
+		}
+
+		if r := mc.Request; r != nil {
+			c.Request = &notebook.Request{Path: r.Path, Headers: r.Headers, Rows: r.Rows, Total: r.Total, Format: r.Format}
+
+			if p := r.Paging; p != nil {
+				c.Request.Paging = &notebook.Paging{Type: p.Type, Path: p.Path, Param: p.Param}
+
+				switch {
+				case p.Start != nil:
+					c.Request.Paging.Start = *p.Start
+				case p.Type == notebook.PageNumber:
+					c.Request.Paging.Start = 1
+				}
+			}
+		}
+
+		if d := mc.Compare; d != nil {
+			c.Compare = &notebook.Compare{Left: d.Left, Right: d.Right, Keys: d.Keys, AllowEmpty: d.AllowEmpty}
+		}
+
+		if k := mc.Check; k != nil {
+			c.Check = &notebook.Check{From: k.From, Min: k.Min, Max: k.Max, Message: k.Message}
+		}
+
+		if g := mc.Program; g != nil {
+			c.Program = &notebook.Program{Code: g.Code, Calls: g.Calls, Email: g.Email}
+		}
+
+		if mc.Connection != "" || c.HasSQL() && (mc.Transfer == nil || !mc.Transfer.Given) || c.Request != nil {
+			if c.ConnectionID, err = resolve(mc.Connection, "cell "+c.Path); err != nil {
+				return notebook.Document{}, err
+			}
 		}
 
 		if t := mc.Transfer; t != nil {
 			c.Write = true
 			c.Transfer = &notebook.Transfer{
 				Schema: t.Schema, Table: t.Table, Wipe: t.Wipe, Batch: t.Batch, SkipError: t.SkipError, SkipErrors: t.SkipErrors, SkipAll: t.SkipAll, MaxSkipped: t.MaxSkipped,
-				KeepUnmapped: t.KeepUnmapped, Mappings: []notebook.Mapping{},
+				Given: t.Given, KeepUnmapped: t.KeepUnmapped, Mappings: []notebook.Mapping{},
 			}
 
 			if c.Transfer.Batch == 0 {

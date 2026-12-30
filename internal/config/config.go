@@ -91,6 +91,9 @@ type Notebook struct {
 	MaxConcurrent  int           `cfg:"max_concurrent" default:"8"`
 	MaxDuration    time.Duration `cfg:"max_duration" default:"30m"`
 	MaxOutputBytes int           `cfg:"max_output_bytes" default:"16777216"`
+	// Programs allows Starlark programs in cells. Their time is bounded but
+	// their memory is not, so an administrator turns them on.
+	Programs bool `cfg:"programs"`
 }
 
 // Normalize replaces unset or invalid limits with their defaults, for

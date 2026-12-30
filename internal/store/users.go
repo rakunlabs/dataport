@@ -13,17 +13,20 @@ const (
 )
 
 type User struct {
-	ID           string   `json:"id"`
-	Username     string   `json:"username"`
-	DisplayName  string   `json:"display_name"`
-	Email        string   `json:"email"`
-	PasswordHash string   `json:"-"`
-	Role         string   `json:"role"`
-	Disabled     bool     `json:"disabled"`
-	CreatedAt    int64    `json:"created_at"`
-	UpdatedAt    int64    `json:"updated_at"`
-	LastLoginAt  int64    `json:"last_login_at"`
-	GroupIDs     []string `json:"group_ids,omitempty"`
+	ID           string `json:"id"`
+	Username     string `json:"username"`
+	DisplayName  string `json:"display_name"`
+	Email        string `json:"email"`
+	PasswordHash string `json:"-"`
+	Role         string `json:"role"`
+	Disabled     bool   `json:"disabled"`
+	// Service marks an identity for schedules, which cannot sign in. It is
+	// set when the user is created and never changes.
+	Service     bool     `json:"service"`
+	CreatedAt   int64    `json:"created_at"`
+	UpdatedAt   int64    `json:"updated_at"`
+	LastLoginAt int64    `json:"last_login_at"`
+	GroupIDs    []string `json:"group_ids,omitempty"`
 	// Providers lists the SSO providers linked to the user.
 	Providers []string `json:"providers,omitempty"`
 }
@@ -32,16 +35,17 @@ func (u *User) IsAdmin() bool {
 	return u.Role == RoleAdmin
 }
 
-const userColumns = "id, username, display_name, email, password_hash, role, disabled, created_at, updated_at, last_login_at"
+const userColumns = "id, username, display_name, email, password_hash, role, disabled, created_at, updated_at, last_login_at, service"
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var (
 		u        User
 		disabled int
+		service  int
 	)
 
 	if err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Role, &disabled,
-		&u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt); err != nil {
+		&u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt, &service); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -49,7 +53,7 @@ func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 		return nil, err
 	}
 
-	u.Disabled = disabled != 0
+	u.Disabled, u.Service = disabled != 0, service != 0
 
 	return &u, nil
 }
@@ -198,8 +202,8 @@ func (s *Store) CreateUser(ctx context.Context, u *User) error {
 
 	return wrapWriteErr(s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, s.q("INSERT INTO "+s.t("users")+
-			" (id, username, display_name, email, password_hash, role, disabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-			u.ID, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, b2i(u.Disabled), ts, ts); err != nil {
+			" (id, username, display_name, email, password_hash, role, disabled, created_at, updated_at, service) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+			u.ID, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, b2i(u.Disabled), ts, ts, b2i(u.Service)); err != nil {
 			return err
 		}
 

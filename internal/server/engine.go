@@ -53,6 +53,8 @@ type Engine interface {
 	QueryTransfer(ctx context.Context, src *store.Connection, srcPassword string, dst *store.Connection, dstPassword string,
 		req engine.QueryTransferRequest) (*engine.QueryTransferResult, error)
 
+	StreamQuery(ctx context.Context, c *store.Connection, password string, req engine.QueryTransferRequest, fn func(columns []string, row []any) error) error
+
 	Forget(id string)
 	ForgetUser(id, userID string)
 }

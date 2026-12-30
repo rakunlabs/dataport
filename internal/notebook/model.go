@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -31,24 +32,55 @@ func (d *Document) Normalize() {
 		if c.Transfer != nil && c.Transfer.Mappings == nil {
 			c.Transfer.Mappings = []Mapping{}
 		}
+		if c.Sink != nil {
+			if len(c.Sink.Headers) == 0 {
+				c.Sink.Headers = nil
+			}
+			if len(c.Sink.NullValues) == 0 {
+				c.Sink.NullValues = nil
+			}
+		}
+		if c.Request != nil && len(c.Request.Headers) == 0 {
+			c.Request.Headers = nil
+		}
+		// A program writes when it may send email or run a cell that writes.
+		if c.Program != nil {
+			if len(c.Program.Calls) == 0 {
+				c.Program.Calls = nil
+			}
+			c.Write = c.Program.Email
+			for _, other := range d.Cells {
+				if other.Write && other.Program == nil && slices.Contains(c.Program.Calls, other.Path) {
+					c.Write = true
+				}
+			}
+		}
 	}
 }
 
 type Cell struct {
-	Transfer     *Transfer `json:"transfer,omitempty"`
-	ID           string    `json:"id"`
-	Path         string    `json:"path"`
-	Description  string    `json:"description"`
-	ConnectionID string    `json:"connection_id"`
-	SQL          string    `json:"sql"`
-	Enabled      bool      `json:"enabled"`
-	Output       bool      `json:"output"`
-	Collapsed    bool      `json:"collapsed"`
-	Template     bool      `json:"template"`
-	Write        bool      `json:"write"`
-	MaxRows      int       `json:"max_rows"`
-	TimeoutSec   *int      `json:"timeout_sec,omitempty"`
-	Dependencies []string  `json:"dependencies"`
+	Transfer *Transfer `json:"transfer,omitempty"`
+	Sink     *Sink     `json:"sink,omitempty"`
+	Request  *Request  `json:"request,omitempty"`
+	Compare  *Compare  `json:"compare,omitempty"`
+	Check    *Check    `json:"check,omitempty"`
+	Program  *Program  `json:"program,omitempty"`
+	// Manual keeps the cell out of a run of the whole notebook. It runs by
+	// itself, for a cell that needs it, or when a program calls it.
+	Manual       bool     `json:"manual,omitempty"`
+	ID           string   `json:"id"`
+	Path         string   `json:"path"`
+	Description  string   `json:"description"`
+	ConnectionID string   `json:"connection_id"`
+	SQL          string   `json:"sql"`
+	Enabled      bool     `json:"enabled"`
+	Output       bool     `json:"output"`
+	Collapsed    bool     `json:"collapsed"`
+	Template     bool     `json:"template"`
+	Write        bool     `json:"write"`
+	MaxRows      int      `json:"max_rows"`
+	TimeoutSec   *int     `json:"timeout_sec,omitempty"`
+	Dependencies []string `json:"dependencies"`
 }
 
 type Transfer struct {
@@ -62,11 +94,14 @@ type Transfer struct {
 	// adds more such texts, and SkipAll skips a row on any insert error.
 	// MaxSkipped stops the transfer once more rows were skipped; 0 means
 	// no limit.
-	SkipError  string    `json:"skip_error"`
-	SkipErrors []string  `json:"skip_errors,omitempty"`
-	SkipAll    bool      `json:"skip_all,omitempty"`
-	MaxSkipped int       `json:"max_skipped,omitempty"`
-	Mappings   []Mapping `json:"mappings"`
+	SkipError  string   `json:"skip_error"`
+	SkipErrors []string `json:"skip_errors,omitempty"`
+	SkipAll    bool     `json:"skip_all,omitempty"`
+	MaxSkipped int      `json:"max_skipped,omitempty"`
+	// Given takes the rows from the program that calls the cell. Wipe then
+	// empties the table at the first call of a run only.
+	Given    bool      `json:"given,omitempty"`
+	Mappings []Mapping `json:"mappings"`
 }
 
 // Skips reports whether the transfer skips failing rows at all.
@@ -174,7 +209,10 @@ func (d Document) Validate() error {
 			return errors.New("cell paths must be unique: use a letter followed by letters, numbers, _ or -")
 		}
 		paths[c.Path] = true
-		if c.ConnectionID == "" || strings.TrimSpace(c.SQL) == "" || len(c.SQL) > 1<<20 {
+		if err := c.validateKind(); err != nil {
+			return err
+		}
+		if c.HasSQL() && (c.ConnectionID == "" || strings.TrimSpace(c.SQL) == "") || len(c.SQL) > 1<<20 {
 			return fmt.Errorf("cell %s needs a connection and SQL (at most 1 MiB)", c.Path)
 		}
 		if c.MaxRows < -1 || c.TimeoutSec != nil && (*c.TimeoutSec < 0 || *c.TimeoutSec > 86400) {
@@ -183,6 +221,9 @@ func (d Document) Validate() error {
 	}
 	if len(d.Parameters) > 100 {
 		return errors.New("at most 100 parameters")
+	}
+	if err := d.validateCalls(); err != nil {
+		return err
 	}
 	names := map[string]bool{}
 	for _, p := range d.Parameters {
@@ -209,6 +250,39 @@ func (d Document) Validate() error {
 	return err
 }
 
+// validateCalls checks the cells programs may run. Those cannot involve
+// another program, so programs never run each other.
+func (d Document) validateCalls() error {
+	for _, c := range d.Cells {
+		if c.Program == nil {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, path := range c.Program.Calls {
+			if seen[path] {
+				return fmt.Errorf("program %s names %s twice", c.Path, path)
+			}
+			seen[path] = true
+			plan, err := d.Plan(path, false)
+			if err != nil {
+				return fmt.Errorf("program %s runs %s: %w", c.Path, path, err)
+			}
+			for _, step := range plan {
+				if step.Program != nil {
+					return fmt.Errorf("program %s cannot run %s, which is or uses a program", c.Path, path)
+				}
+				if step.Write && !c.Write {
+					return fmt.Errorf("program %s runs %s, which writes, and needs write", c.Path, path)
+				}
+			}
+		}
+		if c.Program.Email && !c.Write {
+			return fmt.Errorf("program %s sends email and needs write", c.Path)
+		}
+	}
+	return nil
+}
+
 // Plan is stable in notebook/dependency order. Read-only dependency cells are
 // executed once; a disabled dependency is an error, never silently re-enabled.
 func (d Document) Plan(target string, enabledOnly bool) ([]Cell, error) {
@@ -227,13 +301,13 @@ func (d Document) Plan(target string, enabledOnly bool) ([]Cell, error) {
 			return nil
 		}
 		state[c.Path] = 1
-		for _, path := range c.Dependencies {
+		for _, path := range c.Needs() {
 			dep, ok := byPath[path]
 			if !ok {
 				return fmt.Errorf("missing dependency %s in %s", path, c.Path)
 			}
 			if dep.Write {
-				return fmt.Errorf("dependency %s must be a read-only SQL cell", path)
+				return fmt.Errorf("dependency %s must be a read-only cell", path)
 			}
 			if enabledOnly && !dep.Enabled {
 				return fmt.Errorf("dependency %s is disabled", path)
@@ -259,7 +333,7 @@ func (d Document) Plan(target string, enabledOnly bool) ([]Cell, error) {
 		}
 	} else {
 		for _, c := range d.Cells {
-			if !enabledOnly || c.Enabled {
+			if !enabledOnly || c.Enabled && !c.Manual {
 				if err := visit(c); err != nil {
 					return nil, err
 				}

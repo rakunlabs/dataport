@@ -104,6 +104,8 @@ func toolsFor(dbType string) string {
 		return "use the " + mcpToolPrefix + "document_* tools"
 	case engine.KindKeyValue:
 		return "use the " + mcpToolPrefix + "kv_* tools"
+	case engine.KindHTTP:
+		return "an HTTP API is only used by notebook cells: see request and sink in " + mcpToolPrefix + "save_notebook"
 	}
 
 	return "use " + mcpToolPrefix + "query"

@@ -180,7 +180,7 @@ func (a *Auth) Login(ctx context.Context, username, password, ip, userAgent stri
 		return "", nil, ErrInvalidCredentials
 	}
 
-	if !VerifyPassword(password, user.PasswordHash) || user.Disabled {
+	if !VerifyPassword(password, user.PasswordHash) || user.Disabled || user.Service {
 		return "", nil, ErrInvalidCredentials
 	}
 
@@ -259,7 +259,7 @@ func (a *Auth) AuthenticateSession(ctx context.Context, token string) (*store.Us
 		return nil, nil, err
 	}
 
-	if user.Disabled {
+	if user.Disabled || user.Service {
 		return nil, nil, store.ErrNotFound
 	}
 
@@ -448,7 +448,7 @@ func (a *Auth) AuthenticateToken(ctx context.Context, token string) (*store.User
 		return nil, nil, err
 	}
 
-	if user.Disabled {
+	if user.Disabled || user.Service {
 		return nil, nil, store.ErrNotFound
 	}
 

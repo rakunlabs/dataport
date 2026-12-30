@@ -26,6 +26,8 @@ type meResponse struct {
 	// NotebooksShared is set while every notebook is open to everyone who
 	// may use notebooks, so there is nothing to share one by one.
 	NotebooksShared bool `json:"notebooks_shared,omitempty"`
+	// NotebookPrograms is set while cells may be Starlark programs.
+	NotebookPrograms bool `json:"notebook_programs,omitempty"`
 	// CanBuildDocs is set when the user may build and refresh schema
 	// documentation; others only read it.
 	CanBuildDocs bool `json:"can_build_docs"`
@@ -48,7 +50,7 @@ func (s *Server) toMe(ctx context.Context, u *store.User) meResponse {
 
 	return meResponse{SSO: providers, AI: s.aiReady(ctx), AIComplete: s.aiCompleteReady(ctx), ID: u.ID, Username: u.Username, DisplayName: u.DisplayName, Role: u.Role,
 		CanCreateConnections: s.connectionsCfg().UserCreate, Subtitle: s.loginPage(ctx).Subtitle,
-		CanUseNotebooks: s.notebooksAllowed(ctx, u), NotebooksShared: s.notebooksShared(ctx), CanBuildDocs: s.docsBuildAllowed(ctx, u), DocsOff: s.docsOff()}
+		CanUseNotebooks: s.notebooksAllowed(ctx, u), NotebooksShared: s.notebooksShared(ctx), NotebookPrograms: s.notebookCfg().Programs, CanBuildDocs: s.docsBuildAllowed(ctx, u), DocsOff: s.docsOff()}
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {

@@ -88,6 +88,31 @@ func (s *Server) mcpRunNotebook(ctx context.Context, req *mcp.CallToolRequest, i
 	page.reading = readingPlan(doc, run.Cell)
 
 	policy := runPolicy{caller: caller, readOnly: caller.token.ReadOnly, noProductionWrites: !canElicit(req), source: "mcp"}
+	if canElicit(req) && !in.Background {
+		policy.ask = func(ctx context.Context, _ *store.NotebookRun, c notebookCellResult) (bool, error) {
+			shown := c.SQL
+			if len(shown) > 6000 {
+				shown = shown[:6000] + "\n…"
+			}
+			if len(c.Args) > 0 {
+				args, _ := json.Marshal(c.Args)
+				shown += "\nvalues: " + string(args)
+			}
+			msg := fmt.Sprintf("A program in notebook %q wants to run %s on %q:\n\n%s", n.Name, c.Path, c.Connection, shown)
+			if c.Path == emailStep {
+				msg = fmt.Sprintf("A program in notebook %q wants to send this email:\n\n%s", n.Name, shown)
+			}
+			later := "Also allow what " + c.Path + " writes later in this run"
+			if c.Path == emailStep {
+				later = "Also allow the later emails of this run"
+			}
+			all, err := elicitAnswer(ctx, req, msg, "Allow this step", later)
+			if err != nil {
+				return false, errors.New("the user did not confirm this step; the program stopped before it")
+			}
+			return all, nil
+		}
+	}
 
 	// Production writes need the user's confirmation of the exact SQL and
 	// values. A preview renders them without running any write; the real
@@ -169,7 +194,8 @@ func (s *Server) confirmNotebookWrites(ctx context.Context, req *mcp.CallToolReq
 	)
 
 	for _, c := range preview.Cells {
-		if c.Confirmation == "" {
+		// What a program writes is confirmed while it runs.
+		if c.Confirmation == "" || c.CalledBy != "" {
 			continue
 		}
 
@@ -180,13 +206,27 @@ func (s *Server) confirmNotebookWrites(ctx context.Context, req *mcp.CallToolReq
 			continue
 		}
 
+		target := g.src
+		if cell.Sink != nil || cell.Transfer != nil {
+			target = g.dst
+		}
+
 		why := "production database"
+		if cell.Sink != nil {
+			why = "production HTTP API"
+		}
 		if !needsConfirmation(cell, g) {
 			why = "UPDATE or DELETE without WHERE, changes every row"
 		}
+		if cell.Transfer != nil && cell.Transfer.Wipe {
+			why += ", deletes every row of the target first"
+			if !needsConfirmation(cell, g) {
+				why = "deletes every row of the target first"
+			}
+		}
 
 		confirmations[c.Path] = c.Confirmation
-		fmt.Fprintf(&b, "\n\ncell %s on %q (%s):\n%s", c.Path, g.src.Connection.Name, why, c.SQL)
+		fmt.Fprintf(&b, "\n\ncell %s on %q (%s):\n%s", c.Path, target.Connection.Name, why, c.SQL)
 
 		if len(c.Args) > 0 {
 			args, _ := json.Marshal(c.Args)
@@ -233,7 +273,8 @@ func readingPlan(doc notebook.Document, cell string) bool {
 	}
 
 	for _, c := range plan {
-		if c.Write || c.Transfer != nil {
+		// A program that remembers something reads other rows next time.
+		if c.Write || c.Program != nil && c.Program.UsesState() {
 			return false
 		}
 	}
@@ -256,9 +297,10 @@ func (s *Server) mcpRunResult(n *store.Notebook, out *notebookResult, page noteb
 			continue
 		}
 
-		cr := mcpCellRun{Path: c.Path, Status: c.Status, Error: c.Error, DurationMS: c.DurationMS, SQL: c.SQL, Args: c.Args}
+		cr := mcpCellRun{Path: c.Path, Status: c.Status, Error: c.Error, DurationMS: c.DurationMS, Connection: c.Connection, Rows: c.Rows, SQL: c.SQL, Args: c.Args, HTTP: c.HTTP, CalledBy: c.CalledBy, Batches: c.Batches, Omitted: c.Omitted}
 
-		if c.Result != nil {
+		// The rows of cells a program ran went to the program.
+		if c.Result != nil && c.CalledBy == "" {
 			cr.Committed = c.Result.Committed
 
 			pageable := rowResults(c.Result.Results) == 1 && page.reading && out.Status == "completed"
@@ -319,7 +361,7 @@ func toMCPRunInfo(run *store.NotebookRun) mcpRunInfo {
 		out.Error, out.DurationMS = info.Error, info.DurationMS
 
 		for _, c := range info.Cells {
-			out.Cells = append(out.Cells, mcpCellRun{Path: c.Path, Status: c.Status, Error: c.Error, DurationMS: c.DurationMS})
+			out.Cells = append(out.Cells, mcpCellRun{Path: c.Path, Status: c.Status, Error: c.Error, DurationMS: c.DurationMS, Connection: c.Connection, Rows: c.Rows, HTTP: c.HTTP, CalledBy: c.CalledBy, Batches: c.Batches, Omitted: c.Omitted})
 		}
 	}
 
@@ -328,4 +370,160 @@ func toMCPRunInfo(run *store.NotebookRun) mcpRunInfo {
 	}
 
 	return out
+}
+
+func (s *Server) mcpNotebookRuns(ctx context.Context, req *mcp.CallToolRequest, in notebookRunsIn) (notebookRunsOut, error) {
+	caller, err := callerOf(req)
+	if err != nil {
+		return notebookRunsOut{}, err
+	}
+
+	if !s.notebooksAllowed(ctx, caller.user) {
+		return notebookRunsOut{}, errNotebooksOff
+	}
+
+	out := notebookRunsOut{Runs: []mcpRunInfo{}}
+
+	ref := in.Notebook
+	if in.Run != "" && ref == "" {
+		run, err := s.store.GetNotebookRun(ctx, strings.TrimSpace(in.Run))
+		if errors.Is(err, store.ErrNotFound) || err == nil && run.UserID != caller.user.ID && !caller.user.IsAdmin() {
+			return out, fmt.Errorf("unknown run %q", in.Run)
+		}
+
+		if err != nil {
+			return out, err
+		}
+
+		ref = run.NotebookID
+	}
+
+	var n *store.Notebook
+	if ref != "" {
+		if _, n, err = s.mcpNotebook(ctx, req, ref, "view"); err != nil {
+			return out, err
+		}
+	}
+
+	if in.Run != "" {
+		run, err := s.mcpOwnRun(ctx, caller, n, in.Run)
+		if err != nil {
+			return out, err
+		}
+
+		info := toMCPRunInfo(run)
+		info.Notebook = n.Path
+
+		info.Errors, info.Output = s.runErrors(ctx, run.ID), s.runOutput(ctx, run.ID)
+		// An agent reads the end of a long output.
+		info.Output = info.Output[max(0, len(info.Output)-200):]
+
+		if len(info.Errors)+len(info.Output) > 0 && !s.agentMayReadErrors(ctx, caller, n, run.Version) {
+			info.Output = nil
+			info.Errors = []runError{{Error: "not shown: the notebook changed since, or uses a connection that is not available to agents. The user sees errors and output in dataport, under the notebook's run history"}}
+		}
+
+		out.Runs = append(out.Runs, info)
+
+		return out, nil
+	}
+
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+
+	f := store.NotebookRunFilter{UserID: caller.user.ID, Status: in.Status, Source: in.Source, Limit: min(limit, 50)}
+	if caller.user.IsAdmin() {
+		f.UserID = ""
+	}
+
+	if n != nil {
+		f.NotebookID = n.ID
+	}
+
+	runs, err := s.store.ListAllNotebookRuns(ctx, f)
+	if err != nil {
+		return out, err
+	}
+
+	for _, run := range runs {
+		if n == nil && caller.scope != "" {
+			full, err := s.store.GetNotebook(ctx, caller.user, run.NotebookID, false)
+			if err != nil || !notebookInScope(full, caller.scope) {
+				continue
+			}
+		}
+
+		info := toMCPRunInfo(run)
+		info.Notebook, info.User = run.NotebookPath, run.Username
+		out.Runs = append(out.Runs, info)
+	}
+
+	return out, nil
+}
+
+// agentMayReadErrors reports whether every connection of the version that ran
+// is open to the agent, as an error may quote any of them. Older versions
+// are not kept, so nobody can tell what they used.
+func (s *Server) agentMayReadErrors(ctx context.Context, caller *mcpCaller, n *store.Notebook, version int) bool {
+	var docs []notebook.Document
+	if version == n.Version {
+		docs = append(docs, n.Document)
+	}
+	if n.Published != nil && version == n.PublishedVersion {
+		docs = append(docs, *n.Published)
+	}
+
+	if len(docs) == 0 {
+		return false
+	}
+
+	for _, doc := range docs {
+		for _, c := range doc.Cells {
+			for _, id := range c.Connections() {
+				g, err := s.store.GetGrant(ctx, caller.user, id)
+				if err != nil || g.Connection.HideMCP {
+					return false
+				}
+
+				if mode, err := s.mcpMode(ctx, caller, g); err != nil || mode == store.MCPOff {
+					return false
+				}
+			}
+		}
+	}
+
+	return true
+}
+
+func (s *Server) mcpNotebookState(ctx context.Context, req *mcp.CallToolRequest, in notebookStateIn) (notebookStateOut, error) {
+	caller, n, err := s.mcpNotebook(ctx, req, in.Notebook, "edit")
+	if err != nil {
+		return notebookStateOut{}, err
+	}
+
+	// The values may come from any connection of the notebook.
+	if !s.agentMayReadErrors(ctx, caller, n, n.Version) || n.Published != nil && !s.agentMayReadErrors(ctx, caller, n, n.PublishedVersion) {
+		return notebookStateOut{}, errors.New("this notebook uses a connection that is not available to agents, so the user looks after what it remembers, in dataport under Parameters")
+	}
+
+	values, version, updatedAt, err := s.notebookState(ctx, n.ID)
+	if err != nil || in.Values == nil {
+		return notebookStateOut{Values: values, UpdatedAt: updatedAt}, err
+	}
+
+	from, _ := json.Marshal(values)
+	to, _ := json.Marshal(in.Values)
+	msg := fmt.Sprintf("Change what notebook %q remembers between runs? Its next run goes on from there.\n\nnow: %s\n\nnew: %s", n.Name, cut(string(from), 3000), cut(string(to), 3000))
+
+	if err := elicitConfirmation(ctx, req, msg, "Change it"); err != nil {
+		return notebookStateOut{}, err
+	}
+
+	if err := s.replaceState(ctx, n, in.Values, version); err != nil {
+		return notebookStateOut{}, mcpNotebookError(err)
+	}
+
+	return notebookStateOut{Values: in.Values}, nil
 }

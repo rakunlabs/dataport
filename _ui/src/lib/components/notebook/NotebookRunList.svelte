@@ -81,6 +81,7 @@
       }
       runs = res.items;
       more = res.more;
+      runs.forEach(loadDetails);
     } catch (e) {
       if (mySeq === seq) toast(errorMessage(e), 'error');
     } finally {
@@ -107,6 +108,17 @@
   async function cancel(r: NotebookRun) {
     try { await nb.cancelNotebookRun(r.notebook_id, r.id); await loadRuns(); } catch (e) { toast(errorMessage(e), 'error'); }
   }
+  // Why a run failed and what its programs printed, read for the open runs
+  // until they ended; others' runs do not tell.
+  let details = $state<Record<string, nb.NotebookRunDetails>>({});
+  function loadDetails(r: NotebookRun) {
+    if (!open.has(r.id) || (details[r.id] && details[r.id].status !== 'running') || !(r.user_id === session.user?.id || session.user?.role === 'admin')) return;
+    nb.getNotebookRunDetails(r.notebook_id, r.id).then((d) => (details[r.id] = d), () => {});
+  }
+  function toggleRun(r: NotebookRun) {
+    toggle(r.id);
+    loadDetails(r);
+  }
   function toggle(id: string) {
     const next = new Set(open);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -115,8 +127,16 @@
   const elapsed = (r: NotebookRun) => (r.status === 'running' ? Math.max(0, now - r.created_at) : r.info.duration_ms ?? r.updated_at - r.created_at);
   const cellElapsed = (c: NotebookCellResult) => (c.status === 'running' && c.started_at ? Math.max(0, now - c.started_at) : c.duration_ms);
   const statusKey = (s: string) => `notebook.${s === 'preview' ? 'previewStatus' : s}`;
-  const runningCell = (r: NotebookRun) => r.info.cells?.find((c) => c.status === 'running');
-  const doneCells = (r: NotebookRun) => r.info.cells?.filter((c) => c.status !== 'running').length ?? 0;
+  const runningCell = (r: NotebookRun) => r.info.cells?.findLast((c) => c.status === 'running');
+  const doneCells = (r: NotebookRun) => r.info.cells?.filter((c) => c.status !== 'running' && !c.called_by).length ?? 0;
+  // The cells a program ran are listed under it. They finish before it does,
+  // so a run cut off may have some without their program.
+  function groups(r: NotebookRun): { cell: NotebookCellResult; calls: NotebookCellResult[] }[] {
+    const cells = r.info.cells ?? [];
+    const own = cells.filter((c) => !c.called_by);
+    for (const c of cells) if (c.called_by && !own.some((o) => o.path === c.called_by)) own.push({ path: c.called_by, status: r.status, duration_ms: 0 });
+    return own.map((cell) => ({ cell, calls: cells.filter((c) => c.called_by === cell.path) }));
+  }
 </script>
 
 {#snippet icon(s: string)}
@@ -126,6 +146,16 @@
   {:else if s === 'preview'}<Eye size={13} class="shrink-0 text-accent" />
   {:else if s === 'confirmation_required'}<ShieldAlert size={13} class="shrink-0 text-warn" />
   {:else}<CircleSlash size={13} class="shrink-0 text-faint" />{/if}
+{/snippet}
+
+{#snippet cellColumns(c: NotebookCellResult)}
+  <td class="py-1 pr-3 text-muted">{c.connection || '—'}</td>
+  <td class="py-1 pr-3"><span class="flex items-center gap-1.5 {c.status === 'failed' ? 'text-danger' : ''}" title={c.error}>{@render icon(c.status)}{t(statusKey(c.status))}</span></td>
+  <td class="py-1 pr-3 text-right tabular-nums">{c.rows ?? '—'}
+    {#if c.batches}<span class="block text-faint">{t('runs.batches', { n: c.batches })}</span>{/if}
+    {#if c.http}<span class="block {c.http.failed ? 'text-danger' : 'text-faint'}" title={(c.http.batches ?? []).map((b, n) => `${n + 1}: ${b.status || '—'} · ${b.rows} · ${b.duration_ms} ms`).join('\n')}>{t('runs.requests', { n: c.http.requests, failed: c.http.failed })}</span>{/if}
+  </td>
+  <td class="py-1 text-right font-mono tabular-nums">{formatDuration(cellElapsed(c))}</td>
 {/snippet}
 
 <div class="flex h-full min-h-0 flex-col">
@@ -179,7 +209,7 @@
           {#each runs as r (r.id)}
             {@const expanded = open.has(r.id)}
             {@const current = runningCell(r)}
-            <tr class="cursor-pointer border-b border-line-soft hover:bg-hover {expanded ? 'bg-panel' : ''}" onclick={() => toggle(r.id)}>
+            <tr class="cursor-pointer border-b border-line-soft hover:bg-hover {expanded ? 'bg-panel' : ''}" onclick={() => toggleRun(r)}>
               <td class="pl-2 text-faint">{#if expanded}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}</td>
               <td class="px-2 py-1.5"><span class="flex items-center gap-1.5 {r.status === 'failed' ? 'text-danger' : ''}">{@render icon(r.status)}{t(statusKey(r.status))}</span></td>
               {#if !notebook}
@@ -211,8 +241,17 @@
                   <div class="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-faint">
                     <span>{t('notebook.version')} {r.version}</span>
                     <span class="font-mono">{r.id}</span>
-                    {#if r.info.error}<span class="text-danger">{r.info.error}</span>{/if}
+                    {#if r.info.error && !details[r.id]?.errors?.length}<span class="text-danger">{r.info.error}</span>{/if}
                   </div>
+                  {#each details[r.id]?.errors ?? [] as e}
+                    <pre class="mb-2 max-h-40 max-w-4xl overflow-auto border-l-2 border-danger bg-danger-soft px-2 py-1 font-mono text-xs whitespace-pre-wrap text-danger">{e.cell}: {e.error}</pre>
+                  {/each}
+                  {#if details[r.id]?.output?.length}
+                    <p class="mb-1 text-faint">{t('runs.output')}</p>
+                    <div class="mb-2 max-h-60 max-w-4xl overflow-auto border border-line bg-bg px-2 py-1 font-mono text-xs">
+                      {#each details[r.id].output ?? [] as line}<div class="flex gap-2"><span class="shrink-0 text-faint tabular-nums" title={line.cell}>{line.at ? new Date(line.at).toLocaleTimeString() : ''}</span><span class="min-w-0 break-words whitespace-pre-wrap">{line.text}</span></div>{/each}
+                    </div>
+                  {/if}
                   {#if r.info.cells?.length}
                     <table class="w-full max-w-4xl text-xs">
                       <thead class="text-faint">
@@ -226,15 +265,32 @@
                         </tr>
                       </thead>
                       <tbody>
-                        {#each r.info.cells as c, i}
+                        {#each groups(r) as g, i}
+                          {@const key = `${r.id}/${g.cell.path}`}
+                          {@const calls = g.calls.length + (g.cell.omitted ?? 0)}
+                          {@const failed = g.calls.filter((c) => c.status === 'failed').length}
                           <tr class="border-t border-line-soft">
                             <td class="py-1 pr-3 text-faint tabular-nums">{i + 1}</td>
-                            <td class="py-1 pr-3 font-mono">{c.path}</td>
-                            <td class="py-1 pr-3 text-muted">{c.connection || '—'}</td>
-                            <td class="py-1 pr-3"><span class="flex items-center gap-1.5 {c.status === 'failed' ? 'text-danger' : ''}" title={c.error}>{@render icon(c.status)}{t(statusKey(c.status))}</span></td>
-                            <td class="py-1 pr-3 text-right tabular-nums">{c.rows ?? '—'}</td>
-                            <td class="py-1 text-right font-mono tabular-nums">{formatDuration(cellElapsed(c))}</td>
+                            <td class="py-1 pr-3 font-mono">
+                              {#if calls}
+                                <button class="flex items-center gap-1 text-left hover:underline" aria-expanded={open.has(key)} onclick={() => toggle(key)}>
+                                  {#if open.has(key)}<ChevronDown size={12} class="shrink-0" />{:else}<ChevronRight size={12} class="shrink-0" />{/if}{g.cell.path}
+                                  <span class="chip font-sans {failed ? 'text-danger' : ''}">{t('runs.calls', { n: calls, failed })}</span>
+                                </button>
+                              {:else}{g.cell.path}{/if}
+                            </td>
+                            {@render cellColumns(g.cell)}
                           </tr>
+                          {#if calls && open.has(key)}
+                            {#if g.cell.omitted}<tr class="border-t border-line-soft"><td></td><td colspan="5" class="py-1 pl-4 text-faint">… +{g.cell.omitted}</td></tr>{/if}
+                            {#each g.calls as c, n}
+                              <tr class="border-t border-line-soft">
+                                <td class="py-1 pr-3 text-right text-faint tabular-nums">{(g.cell.omitted ?? 0) + n + 1}</td>
+                                <td class="py-1 pr-3 pl-4 font-mono">{c.path === '@email' ? t('notebook.emailStep') : c.path}</td>
+                                {@render cellColumns(c)}
+                              </tr>
+                            {/each}
+                          {/if}
                         {/each}
                       </tbody>
                     </table>

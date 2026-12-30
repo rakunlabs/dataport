@@ -317,7 +317,8 @@ func (s *Server) aiHelp(ctx context.Context, user *store.User, topic string) str
 			"Transfer copies tables to another connection. Results copy as TSV, CSV, JSON, Markdown or SQL from the grid menu."},
 		{"generate", "Right click a table, Generate data, to fill it with made-up rows; foreign keys use existing rows."},
 		{"notebooks", "Notebooks hold SQL cells across connections with parameters, can be shared with users or groups, and " +
-			"published as endpoints. Open them from the Notebooks button in the top bar."},
+			"published as endpoints. Cells may also transfer rows, call HTTP APIs or be Starlark programs. Schedules run a notebook by cron, " +
+			"try it again and email on failure or success. Open them from the Notebooks button in the top bar."},
 		{"docs", "The Docs button shows schema documentation: tables, columns, keys, indexes, triggers, a diagram and design notes. " +
 			"Right click a schema or table, View documentation."},
 		{"accounts", "Some connections make each user sign in with their own database account: the key pill next to the " +

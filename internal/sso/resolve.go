@@ -62,6 +62,10 @@ func (m *Manager) Resolve(ctx context.Context, p Provider, id *identity.Identity
 		return nil, denied("your account is disabled")
 	}
 
+	if user.Service {
+		return nil, denied("this account cannot sign in")
+	}
+
 	if len(p.AdminRoles) > 0 || len(p.GroupMapping) > 0 {
 		if user, err = m.sync(ctx, p, user, Roles(id, p.RolesClaim)); err != nil {
 			return nil, err

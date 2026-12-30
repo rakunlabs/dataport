@@ -379,8 +379,8 @@ func TestNotebookPrecheckMatchesCellChecks(t *testing.T) {
 			prod = g.Connection.ID
 		}
 	}
-	// A production transfer target is refused before any cell commits, for
-	// workspace runs as well as token callers.
+	// A caller nobody can ask is refused a production transfer target before
+	// any cell commits.
 	n := &store.Notebook{OwnerID: env.alice.ID, Name: "Transfer", Path: "transfer", Document: notebook.Document{Cells: []notebook.Cell{
 		{ID: "w", Path: "w", ConnectionID: shop, SQL: "UPDATE customers SET name = 'changed' WHERE id = 1", Enabled: true, Write: true},
 		{ID: "t", Path: "t", ConnectionID: shop, SQL: "SELECT id, name FROM customers", Enabled: true, Write: true, Transfer: &notebook.Transfer{ConnectionID: prod, Table: "customers", Batch: 10}},
@@ -388,9 +388,8 @@ func TestNotebookPrecheckMatchesCellChecks(t *testing.T) {
 	if err := env.st.SaveNotebook(ctx, n); err != nil {
 		t.Fatal(err)
 	}
-	w := notebookHTTP(t, env, env.alice, "POST", "/notebooks/"+n.ID+"/run", notebookRunRequest{Version: n.Version})
-	if w.Code != http.StatusForbidden {
-		t.Fatal(w.Code, w.Body.String())
+	if _, _, err := env.srv.beginNotebookRun(ctx, env.alice, n, n.Document, n.Version, notebookRunRequest{}, runPolicy{noProductionWrites: true, source: "endpoint"}); err == nil {
+		t.Fatal("unconfirmed production transfer accepted")
 	}
 	g, pw, err := env.srv.resolveGrant(ctx, env.alice, shop)
 	if err != nil {

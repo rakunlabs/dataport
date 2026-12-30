@@ -31,6 +31,7 @@ var secretColumns = []struct {
 	{"connections", []string{"id"}, "proxy_enc"},
 	{"user_credentials", []string{"connection_id", "user_id"}, "password_enc"},
 	{"doc_connections", []string{"connection_id"}, "password_enc"},
+	{"notebook_state", []string{"notebook_id"}, "value_enc"},
 }
 
 // RewriteSecrets passes every encrypted value of the store through fn in one

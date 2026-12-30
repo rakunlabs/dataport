@@ -2,8 +2,16 @@
   import { Plus, Trash2, Info, ChevronDown, ChevronRight } from '@lucide/svelte';
   import type { NotebookCell } from '@/lib/api/notebooks';
   import { notebookConnections } from '@/lib/stores/workspace.svelte';
+  import { session } from '@/lib/stores/session.svelte';
   import { t } from '@/lib/i18n/index.svelte';
-  let { cell, onchange, disabled = false }: { cell: NotebookCell; onchange: () => void; disabled?: boolean } = $props();
+  // onsource runs once the rows come from elsewhere.
+  let { cell, onchange, onsource, disabled = false }: { cell: NotebookCell; onchange: () => void; onsource: () => void; disabled?: boolean } = $props();
+  function setGiven(given: boolean) {
+    if (!cell.transfer) return;
+    cell.transfer.given = given || undefined;
+    if (given) cell.manual = true;
+    onsource();
+  }
   let mappingsOpen = $state(false);
   // Skipping rows needs savepoints, which these targets have.
   const savepoints = new Set(['postgres', 'mysql', 'mariadb', 'sqlite']);
@@ -39,13 +47,17 @@
       <span class="flex cursor-help text-faint" title={t('notebook.transferHint')}><Info size={13} /></span>
     </div>
     <fieldset {disabled} class="space-y-3">
+    {#if session.user?.notebook_programs || tr.given}
+      <label class="flex max-w-72 flex-col gap-1 text-fg-2">{t('notebook.transferRows')}<select class="input text-xs" value={tr.given ? 'program' : ''} onchange={(e) => setGiven(e.currentTarget.value === 'program')}><option value="">{t('notebook.sinkFromQuery')}</option><option value="program">{t('notebook.sinkGiven')}</option></select></label>
+    {/if}
     <div class="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)_6rem]">
-      <label class="flex flex-col gap-1 text-fg-2">{t('notebook.target')}<select class="input text-xs" bind:value={tr.connection_id} onchange={onchange}><option value="">{t('notebook.chooseConnection')}</option>{#each notebookConnections().filter((c) => !c.read_only && !c.production && (c.id !== cell.connection_id || !fileDb(c.db_type))) as c}<option value={c.id}>{c.name}{c.id === cell.connection_id ? ` (${t('notebook.sameConnection')})` : ''}</option>{/each}</select></label>
+      <label class="flex flex-col gap-1 text-fg-2">{t('notebook.target')}<select class="input text-xs" bind:value={tr.connection_id} onchange={onchange}><option value="">{t('notebook.chooseConnection')}</option>{#each notebookConnections().filter((c) => !c.read_only && (c.id !== cell.connection_id || !fileDb(c.db_type))) as c}<option value={c.id}>{c.name}{c.production ? ` (${t('conn.prodShort')})` : ''}{c.id === cell.connection_id ? ` (${t('notebook.sameConnection')})` : ''}</option>{/each}</select></label>
       <label class="flex flex-col gap-1 text-fg-2">{t('notebook.schema')}<input class="input font-mono text-xs" bind:value={tr.schema} oninput={onchange} /></label>
       <label class="flex flex-col gap-1 text-fg-2">{t('notebook.table')}<input class="input font-mono text-xs" bind:value={tr.table} oninput={onchange} /></label>
       <label class="flex flex-col gap-1 text-fg-2">{t('notebook.batch')}<input class="input text-xs tabular-nums" type="number" min="1" max="500" bind:value={tr.batch} oninput={onchange} /></label>
     </div>
     <label class="flex h-7 items-center gap-1.5"><input type="checkbox" bind:checked={tr.wipe} onchange={onchange} /><span class={tr.wipe ? 'text-danger' : ''}>{t('notebook.wipe')}</span></label>
+    {#if tr.given}<p class="hint">{t('notebook.transferGivenHint')}</p>{/if}
     <div class="space-y-2 rounded-md border border-line bg-bg p-2">
       <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
         <span class="font-medium text-fg-2">{t('notebook.skipRows')}</span>

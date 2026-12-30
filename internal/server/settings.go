@@ -53,8 +53,9 @@ var settingFields = []settingField{
 	{Key: "query.pool_max_idle_time", Section: "pool", Kind: kindDuration, Unit: "m", Min: 0, Max: maxPoolDuration, ptr: func(c *config.Config) any { return &c.Query.PoolMaxIdleTime }},
 	{Key: "query.pool_idle_timeout", Section: "pool", Kind: kindDuration, Unit: "m", Min: 0, Max: 7 * 86400, ptr: func(c *config.Config) any { return &c.Query.PoolIdleTimeout }},
 	{Key: "notebook.max_concurrent", Section: "notebook", Kind: kindInt, Min: 1, Max: 1000, ptr: func(c *config.Config) any { return &c.Notebook.MaxConcurrent }},
-	{Key: "notebook.max_duration", Section: "notebook", Kind: kindDuration, Unit: "m", Min: 60, Max: 7 * 86400, ptr: func(c *config.Config) any { return &c.Notebook.MaxDuration }},
+	{Key: "notebook.max_duration", Section: "notebook", Kind: kindDuration, Unit: "m", Min: 0, Max: 7 * 86400, ptr: func(c *config.Config) any { return &c.Notebook.MaxDuration }},
 	{Key: "notebook.max_output_bytes", Section: "notebook", Kind: kindInt, Unit: "MiB", Min: 1 << 20, Max: 1 << 30, ptr: func(c *config.Config) any { return &c.Notebook.MaxOutputBytes }},
+	{Key: "notebook.programs", Section: "notebook", Kind: kindBool, ptr: func(c *config.Config) any { return &c.Notebook.Programs }},
 	{Key: "connections.user_create", Section: "connections", Kind: kindBool, ptr: func(c *config.Config) any { return &c.Connections.UserCreate }},
 	{Key: "connections.user_files", Section: "connections", Kind: kindBool, ptr: func(c *config.Config) any { return &c.Connections.UserFiles }},
 	{Key: "docs.disabled", Section: "docs", Kind: kindBool, ptr: func(c *config.Config) any { return &c.Docs.Disabled }},
@@ -130,6 +131,8 @@ func (f *settingField) set(c *config.Config, raw json.RawMessage) error {
 // that no longer fit are skipped, so a bad row cannot stop the server.
 func applySettings(base *config.Config, saved map[string]json.RawMessage) *config.Config {
 	out := *base
+	// Before the saved values: a saved duration of zero means no limit.
+	out.Notebook.Normalize()
 
 	for key, raw := range saved {
 		f := settingFieldFor(key)
@@ -141,8 +144,6 @@ func applySettings(base *config.Config, saved map[string]json.RawMessage) *confi
 			slog.Warn("ignoring a stored server setting", "key", key, "error", err)
 		}
 	}
-
-	out.Notebook.Normalize()
 
 	return &out
 }

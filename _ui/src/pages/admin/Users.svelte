@@ -13,7 +13,7 @@
   import { formatTime } from '@/lib/helper/format';
 
   let editing = $state<User | null | undefined>(undefined);
-  let form = $state({ username: '', display_name: '', email: '', password: '', role: 'user' as Role, disabled: false, group_ids: [] as string[] });
+  let form = $state({ username: '', display_name: '', email: '', password: '', role: 'user' as Role, disabled: false, group_ids: [] as string[], service: false });
   let error = $state('');
   let busy = $state(false);
 
@@ -60,6 +60,7 @@
       role: u?.role ?? 'user',
       disabled: u?.disabled ?? false,
       group_ids: [...(u?.group_ids ?? [])],
+      service: u?.service ?? false,
     };
   }
 
@@ -145,7 +146,9 @@
             <td class="py-1.5">
               <div class="font-medium">{u.display_name || u.username}</div>
               <div class="text-xs text-muted">{u.username}{u.email ? ` · ${u.email}` : ''}{u.disabled ? ` · ${t('admin.user.disabled')}` : ''}</div>
-              {#if !u.providers?.length}
+              {#if u.service}
+                <div class="mt-1"><span class="chip text-2xs">{t('admin.user.service')}</span></div>
+              {:else if !u.providers?.length}
                 <div class="mt-1"><span class="chip text-2xs">{t('account.local')}</span></div>
               {:else}
                 <div class="mt-1 flex items-center gap-1">
@@ -194,6 +197,13 @@
         </div>
       </div>
       <div>
+        <label class="flex items-center gap-2 text-sm">
+          <input type="checkbox" bind:checked={form.service} disabled={!!editing} onchange={() => { if (form.service) { form.role = 'user'; form.email = form.password = ''; } }} /> {t('admin.user.service')}
+        </label>
+        <p class="hint">{t('admin.user.serviceHint')}</p>
+      </div>
+      {#if !form.service}
+      <div>
         <label class="label" for="u-email">{t('admin.user.email')} <span class="font-normal text-faint">{t('admin.user.emailHint')}</span></label>
         <input id="u-email" class="input" type="email" bind:value={form.email} autocomplete="off" />
       </div>
@@ -205,10 +215,11 @@
           <PasswordInput id="u-pass" bind:value={form.password} minlength={8} required={!editing} autocomplete="new-password" />
         </div>
       {/if}
+      {/if}
       <div class="grid grid-cols-2 gap-3">
         <div>
           <label class="label" for="u-role">{t('admin.user.role')}</label>
-          <select id="u-role" class="input" bind:value={form.role}>
+          <select id="u-role" class="input" bind:value={form.role} disabled={form.service}>
             <option value="user">{t('admin.user.roleUser')}</option>
             <option value="admin">{t('admin.user.roleAdmin')}</option>
           </select>

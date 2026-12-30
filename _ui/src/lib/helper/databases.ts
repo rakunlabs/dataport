@@ -98,6 +98,7 @@ export const kinds: DbKind[] = [
   { type: 'opensearch', label: 'OpenSearch', category: 'vector', hint: 'picker.hint.opensearch', aliases: ['vector', 'embedding', 'knn', 'search', 'aws opensearch'] },
   { type: 'duckdb', label: 'DuckDB', category: 'embedded', hint: 'picker.hint.duckdb', aliases: ['duck', 'parquet', 'olap'] },
   { type: 'sqlite', label: 'SQLite', category: 'embedded', hint: 'picker.hint.sqlite', aliases: ['sqlite3', 'lite'] },
+  { type: 'http', label: 'HTTP API', category: 'generic', hint: 'picker.hint.http', aliases: ['rest', 'api', 'json', 'webhook', 'service'] },
   {
     type: 'odbc',
     label: 'ODBC',

@@ -68,6 +68,10 @@ func (s *Server) checkPersonal(req *connectionRequest) string {
 		return "database files are not allowed for your own connections"
 	}
 
+	if engine.KindOf(req.DBType) == engine.KindHTTP {
+		return "only an administrator can add an HTTP API"
+	}
+
 	req.UserCredentials = false
 	req.Access = nil
 	req.Limits = store.Limits{}
@@ -371,7 +375,7 @@ func (s *Server) personalDrivers(w http.ResponseWriter, _ *http.Request) {
 	list := []engine.DriverInfo{}
 
 	for _, d := range engine.Drivers() {
-		if d.Target == engine.TargetFile && !files {
+		if d.Target == engine.TargetFile && !files || d.Kind == engine.KindHTTP {
 			continue
 		}
 

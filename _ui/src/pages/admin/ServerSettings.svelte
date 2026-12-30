@@ -3,6 +3,7 @@
   import { RotateCcw, TriangleAlert } from '@lucide/svelte';
   import Page from '@/pages/admin/Page.svelte';
   import NotebookAccess from '@/pages/admin/NotebookAccess.svelte';
+  import Notifications from '@/pages/admin/Notifications.svelte';
   import { api } from '@/lib/api/client';
   import { errorMessage, toast } from '@/lib/stores/toast.svelte';
   import { loadSession } from '@/lib/stores/session.svelte';
@@ -83,7 +84,7 @@
     saving = true;
     error = '';
     try {
-      const personal = Object.keys(changes).some((k) => k.startsWith('connections.') || k.startsWith('docs.'));
+      const personal = Object.keys(changes).some((k) => k.startsWith('connections.') || k.startsWith('docs.') || k === 'notebook.programs');
       apply(await api.put<Setting[]>('/admin/settings', changes));
       toast(t('admin.server.saved'), 'success');
       // Personal connections and the documentation page appear or go with the setting.
@@ -174,4 +175,5 @@
   </form>
 
   <NotebookAccess />
+  <Notifications />
 </Page>

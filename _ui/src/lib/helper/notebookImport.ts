@@ -30,6 +30,28 @@ export function importNotebook(value: unknown, connections: Pick<ConnectionView,
         if (!Array.isArray(mappings) || mappings.some((m) => !m || typeof m.source !== 'string' || typeof m.target !== 'string')) throw new Error(`Cell ${i + 1}: invalid transfer mappings.`);
         cell.transfer = { ...c.transfer, mappings, connection_id: connections.find((x) => x.id === c.transfer.connection_id)?.id || '' };
       }
+      const target = (id: unknown) => connections.find((x) => x.id === id)?.id || '';
+      if (c.sink) {
+        if (typeof c.sink.path !== 'string') throw new Error(`Cell ${i + 1}: invalid HTTP sink.`);
+        cell.sink = { ...c.sink, connection_id: target(c.sink.connection_id) };
+      }
+      if (c.request) {
+        if (typeof c.request.path !== 'string') throw new Error(`Cell ${i + 1}: invalid HTTP source.`);
+        cell.request = { ...c.request };
+      }
+      if (c.compare) {
+        if (!Array.isArray(c.compare.keys)) throw new Error(`Cell ${i + 1}: invalid comparison.`);
+        cell.compare = { ...c.compare };
+      }
+      if (c.check) {
+        if (typeof c.check.from !== 'string') throw new Error(`Cell ${i + 1}: invalid check.`);
+        cell.check = { ...c.check };
+      }
+      if (c.program) {
+        if (typeof c.program.code !== 'string') throw new Error(`Cell ${i + 1}: invalid program.`);
+        cell.program = { ...c.program };
+      }
+      if (c.manual) cell.manual = true;
       return cell;
     }
     if (c.mode?.enabled) {

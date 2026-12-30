@@ -106,8 +106,9 @@ restart.
 | Pools: unused connection stays open | `5m` | Default time an unused connection stays open |
 | Pools: close unused pools after | `10m` | An idle pool to a database is closed after this time |
 | Notebooks: simultaneous runs | `8` | Maximum simultaneous notebook runs per instance, foreground and background combined; excess requests return 429 |
-| Notebooks: longest run | `30m` | Whole-notebook deadline, also for background runs; cell and server query timeouts still apply |
+| Notebooks: longest run | `30m` | Whole-notebook deadline, also for background runs; up to 7 days, 0 for no limit; cell and server query timeouts still apply |
 | Notebooks: result budget per run | `16 MiB` | Total result budget of a notebook, including dependency results; SQL cells return at most 10,000 rows per statement and obey lower server limits |
+| Notebooks: allow programs | off | Starlark programs as notebook cells |
 | Connections: users may create their own | off | Users add their own connections under *Settings → My connections*; only the owner uses one. Turned off, they are kept but hidden and refused |
 | Connections: also database files | off | Also let users open database files (SQLite, DuckDB) from the file directory for their own connections |
 | MCP: serve the endpoint | on | Serve the MCP endpoint at `<base path>/mcp` |
@@ -596,7 +597,7 @@ Save before running. **Run all** uses enabled cells; **Run cell** runs that
 cell and its dependencies. Dependencies are cell paths under **Cell
 settings**. They run in a stable topological order, once per run, including
 nested dependencies. Missing, cyclic and disabled dependencies are refused.
-Dependency cells must be read-only SQL cells, not write or transfer cells.
+Dependency cells must be read-only, not write, transfer or HTTP sink cells.
 Only the final row-producing statement of a dependency supplies its value.
 Results are capped; a dependency can therefore see a partial result when its
 query exceeds the row limit. Use narrow queries rather than relying on an
@@ -745,9 +746,13 @@ browser session cookies alone do not work. Create a token under **Settings →
 MCP access**. The token's owner needs notebook execution permission and all
 the database grants. A single-connection token cannot run a plan using
 another connection. Tokens are rechecked on each request and between cells.
-GET and QUERY runs are read-only. POST may execute non-production writes
-only with a write-capable token and writable grants. **Production writes are refused by
-published endpoints**, since no interactive confirmation is available.
+GET and QUERY runs are read-only. POST may write only
+with a write-capable token, writable grants and *write* agent access for the
+token's owner. Nobody can confirm there, so writes to production, an UPDATE or
+DELETE without WHERE and a transfer that empties its target are refused, unless
+an administrator turned on *Published endpoints may write to production and empty
+tables without confirmation* on that connection. It then holds for every
+published notebook whose caller may write there.
 
 ```sh
 curl -X POST 'https://dataport.example.com/api/v1/run/customer-report' \
@@ -807,18 +812,109 @@ saved draft when *Run the published version* is off, with the stored
 parameter values (a JSON object). Expressions are the same as the
 documentation schedule's (`0 6 * * *`, `@hourly`,
 `CRON_TZ=Europe/Istanbul 0 3 * * 1-5`; minimum interval one minute).
-Nobody is there to confirm, so production writes and UPDATE or DELETE
-without WHERE are refused, as on published endpoints. Runs appear in the
+Nobody is there to confirm, so production writes are refused, as on published
+endpoints, unless an administrator allows them on the connection (below). An UPDATE or DELETE
+without WHERE and a transfer that empties its target need *May empty tables*
+on the schedule, on production besides the permission of the connection. Runs appear in the
 notebook's run history with source `schedule`; results are not kept, so use
 a transfer cell to store them. **Run now** starts a schedule outside its
 times.
 
 Each scheduled time runs once across replicas: the replica that claims it in
 the store runs it. A time missed while every replica was down runs once when
-one comes back. A new, changed or re-enabled schedule starts from its next
+one comes back. A time is skipped while the run before it still goes, so two
+never empty and fill the same table at once; the first skip is reported. A new, changed or re-enabled schedule starts from its next
 time. A run that cannot start (notebook not published, access revoked, too
 many runs) shows its reason in *Last run*. Deleting a notebook deletes its
 schedules.
+
+*Try again after a failure* runs the notebook again, up to ten times, the chosen
+minutes later, from its first cell. Use it where repeating the writes does no
+harm, such as a transfer that empties its target. Only the last failure is
+reported. No attempt is made when the schedule's next time comes sooner, when
+the run was refused (access, a production write) or stopped by a user, or for
+*Run now*.
+
+**Why a run failed.** The run history shows the errors of the cells to who ran
+the notebook and to administrators; for others it keeps only the state. They
+are stored encrypted and deleted with the run after 14 days.
+
+**Production.** A schedule may write to a production database or HTTP API, also
+with a transfer cell, only when an administrator turned on *Schedules may write
+without confirmation* on that connection. It then holds for every schedule whose
+user may write there, so give write access with care, or to a service user. It
+applies to schedules alone; published endpoints have a permission of their own.
+
+**Nothing completed for too long.** *Tell when no run completed for* a number of
+hours reports a schedule without a success, whatever the reason: failures,
+skipped times, a refused start. It counts from the last success, or from when
+the schedule was turned on or changed, and tells once until a run completes.
+The hours must exceed the longest pause of the cron expression, such as 73 for
+weekdays at the same hour. The server checks this itself: while it is down
+nobody is told, only once it is back.
+
+**Service users.** An administrator can create a *service user* under
+**Users**: it cannot sign in, and gets connections and groups like any other
+user. An administrator then chooses it under *Runs as* and approves the
+published version it runs. A version published later does not run until an
+administrator approves it, so editing a notebook never lends anyone the
+service user's access. The service user needs access to the notebook and its
+connections.
+
+**Failure notifications.** Under *Server settings → Failure notifications* an
+administrator sets a webhook, email or both for scheduled runs that fail, stop
+or do not start. Email goes over SMTP or the
+[Nightmail](https://nightmail.dev/docs) HTTP API, with the state of each cell
+as an optional attachment. A schedule can name more email recipients. The
+webhook receives JSON with `event` (`notebook.schedule.failed` or
+`notebook.schedule.overdue`), `text`, `schedule`, `notebook`, `run_as`
+and `run`. Messages carry no SQL, rows, parameter values or database errors.
+Runs a user stopped are not reported. A run lost with its server is, once
+another one or a restart notices.
+
+A schedule can also email its own recipients when a run completes, and word
+its emails under *Email text*. Subject and text are Go templates with the
+functions of SQL templates; an empty one sends the standard text:
+
+```
+{{ .schedule.name }} failed at {{ .time }}: {{ .run.error }}
+{{ range .run.cells }}{{ if ne .status "completed" }}
+- {{ .path }} ({{ .connection }}): {{ .status }}, {{ .rows }} rows
+{{ end }}{{ end }}
+Day: {{ .inputs.day }}
+```
+
+- `.notebook.name`, `.notebook.path`, `.schedule.name`, `.schedule.cron`,
+  `.run_as`, `.time` (in the schedule's time zone), `.url`, `.instance`, `.ok`, `.attempts`;
+- `.inputs` are the parameter values, which the standard email leaves out;
+- `.run.id`, `.run.status`, `.run.error`, `.run.duration_ms` and `.run.cells`,
+  each with `path`, `connection`, `status`, `error`, `rows`, `duration_ms`,
+  `requests`, `failed_requests` and `called_by`. A run that did not start has
+  no cells. Errors stay general; the database's own message is not in them.
+
+With *The text is HTML* the email is sent as HTML, with the standard text beside
+it for readers that show none. Printed values are escaped, so data cannot change
+the markup, and HTML comments are left out. Mail programs ignore scripts and
+often `<style>`, so use tables and inline styles:
+
+```html
+<h2 style="color:#c00">{{ .notebook.name }} failed</h2>
+<table border="1" cellpadding="6">
+{{ range .run.cells }}<tr><td>{{ .path }}</td><td>{{ .status }}</td><td>{{ .rows }}</td></tr>
+{{ end }}</table>
+```
+
+Saving tries the templates on a made-up run and refuses one that fails. If one
+fails later, the standard email goes out instead. *Send test email* sends the
+form as it stands. The failure email also goes to the server's recipients in
+these words; the one for completed runs only to the schedule's. A user who is
+not an administrator can use own words only for recipients allowed for
+programs, or the server's own.
+
+**An external job instead.** A job can also call the published endpoint with
+`POST`. It needs an access token, and the token's user needs the grants;
+production writes need the connection's permission for endpoints.
+
 ### Transfer cells
 
 Enable **Transfer SQL result** to stream a cell's read-only source query into
@@ -836,7 +932,8 @@ templates, with the source value at `.`, for example `{{ . | trim | upper }}`;
 they print the value directly, but cannot loop or call templates. No mappings
 keeps all columns.
 The source account may be read-only; the target needs a writable grant.
-The target must support transactions and must not be production. It may be
+The target must support transactions. On production the transfer asks first, as
+any production write does. It may be
 the source connection itself, when its pool holds at least two connections;
 SQLite and DuckDB cannot read and write one file at once, so use
 `INSERT … SELECT` in a write cell there. A target failure rolls back that cell's target
@@ -853,9 +950,234 @@ unmatched error or any savepoint-control failure aborts the transfer.
 **Stop after skipped rows** rolls everything back once more rows than that
 were skipped, which usually means a wrong mapping. The result reports
 inserted and skipped rows, and lists the first 100 skipped rows with their
-error and values. Production transfers remain in
-the existing connection transfer tool, rather than accepting a blanket
-notebook approval.
+error and values.
+
+**Rows to write** may come *from the program* instead of this cell's SQL: a
+program cell then calls the transfer with `ctx.run("name", rows=[...])`. Every
+call is one transaction. *Empty target first* empties the table at the first
+call of a run and the later ones add to it, so a run that fails halfway leaves
+part of the new rows. Values are turned into the types of the target columns;
+`None` is `NULL`, and a column no row has is left to its default.
+
+### HTTP APIs: send, read and compare
+
+A notebook can load data into a service that must be written through its
+API, in one run and without the data leaving dataport.
+
+An administrator adds the API as a connection of type **HTTP API**: the base
+URL, the account and the **allowed requests**, one rule per line:
+
+```
+POST /v1/hierarchies/*/bulk-import
+GET /v1/hierarchies/*/*
+POST /v1/hierarchies/*/*/*/terminate
+```
+
+`*` stands for one path segment and a final `**` for any that follow. A cell
+names a path below that URL, never an address; other requests are refused and
+redirects are not followed. With a username, basic authentication is used. A
+password alone is sent as a bearer token, or in the *authentication header*
+named on the connection, and cells cannot set that header. Sharing, read-only,
+production and MCP access work as for databases: sending needs a writable
+grant. Users cannot add HTTP APIs of their own.
+
+The **cell type** then offers:
+
+- **Send to HTTP API** (sink): sends the rows of the cell's SQL, or of another
+  read-only cell, as JSON.
+- **Read from HTTP API** (source): a GET request whose rows later cells read as
+  `.cells.<path>`. *List in the answer* is the path of the list, such as
+  `data.items`. **Paging** reads the whole list: by the next page's address in
+  the answer, the `Link` header, a cursor, a page number or an offset. With a
+  number, pages are read until one is empty; put the page size into the path.
+  Next pages stay on the connection's address and allowed requests. *Total in
+  the answer* names the API's own count, and the cell fails when it read
+  another number of rows. Up to 1,000 pages within the notebook's result budget
+  are read; past that the cell fails rather than return a part.
+- **Compare two cells**: the rows of one cell whose key columns another cell
+  lacks. Values compare as text, so `7` equals `"7"`.
+- **Check the number of rows**: stops the run when a cell has fewer or more
+  rows than allowed. It passes the rows on: a cell that takes them from the
+  check cannot run without it, also when run alone.
+- **Program**: a small Starlark program, described below.
+
+A cell marked **Only when called** is left out of *Run all*, schedules and
+endpoint runs of the whole notebook. It is for trying things out with *Run
+cell*, for cells that need its rows, and for programs that run it.
+
+Rows can also travel as **CSV** instead of JSON: a sink sends a file with a
+header line and the chosen columns, and a source reads one, where every value
+is text. This is how files reach a file service that speaks HTTP.
+
+**Add cell** also has two templates: *Load a table into an API* and *Sync with
+an API*, which reads both sides, compares them, checks the number of rows and
+removes the extra ones. Adjust the SQL, paths and keys before running.
+
+#### Programs
+
+An administrator turns programs on under *Server limits → Notebooks*. They are
+written in [Starlark](https://github.com/google/starlark-go/blob/master/doc/spec.md),
+which reads like Python but has no imports, classes, `while` or `try`. A
+program defines `run(ctx)` and returns rows (a list of dicts) or nothing:
+
+```python
+def run(ctx):
+    nodes = [
+        {"id": n["id"], "name": n["name"].strip()}
+        for n in ctx.cells["nodes"] if n["active"]
+    ]
+    res = ctx.run("push", data={"dry_run": False}, rows=nodes)
+    if not res.ok:
+        fail("push: " + res.error)
+    ctx.email(to=["ops@example.com"], subject="Nodes loaded",
+              text="%d rows" % res.count,
+              attachments={"nodes.csv": csv.encode(nodes)})
+```
+
+- `ctx.cells[name]` holds the rows of a cell chosen under *Reads*, which ran
+  before the program. `ctx.data` holds the parameters, `ctx.user` the username.
+- `ctx.run(name, data, rows)` runs a cell chosen under *May run*, together with
+  the cells it needs, each time anew. `data` replaces parameters for that call.
+  `rows` go to a transfer or an HTTP sink, usually one whose rows come *from the
+  program*; if a sink takes its rows from a check, they must pass that check. The result has
+  `ok`, `error`, `rows` and `count`; for a sink, `rows` lists its requests with
+  their status and answer; for a transfer, `count` is the rows written and `rows`
+  the skipped ones. A refused cell does not end the program.
+- `ctx.batches(name, size=1000, data={...})` loops over the rows of a SQL cell
+  chosen under *May run*, `size` at a time, while the database still reads them.
+  Only one batch is held in memory, and the server's row limit does not apply,
+  as in a transfer:
+
+  ```python
+  for rows in ctx.batches("source", size=1000):
+      res = ctx.run("push", rows=[{"id": r["id"]} for r in rows])
+      if not res.ok:
+          fail(res.error)
+  ```
+
+  The query keeps one connection of the pool open during the loop, so the pool
+  needs at least two, and a query time limit counts for the whole loop. A read
+  that fails ends the program; batches already sent stay.
+- `ctx.state` is a dict for values of your own that the notebook remembers between
+  runs. It is saved when the whole run completes, or at once by
+  `ctx.save_state()`; a previewed run saves nothing. All programs and schedules
+  of the notebook share it, so give schedules with other parameters keys of
+  their own. Runs that change the same key at once do not overwrite each other:
+  the later one fails. Whoever may edit the notebook sees and changes the values
+  under *Parameters*. They are stored encrypted, up to 1 MiB.
+- `ctx.email(to, subject, text, attachments, html)` needs *May send email*, the email
+  settings under *Failure notifications*, and recipients an administrator
+  allows there, as addresses or `@example.com`. Attachments are text files
+  (CSV, JSON, TXT, MD, XML); only the email service limits their size
+  (Nightmail takes 25 MiB per email). `html` sends the message as HTML, beside
+  `text` if given. Wrap values in it with `html.escape(value)`.
+- `csv`, `json`, `regex`, `math` and `time` are available. `time.now()` is the
+  start of the run. `print` shows under the result and in the run history, also
+  while the run goes and for schedules, to who ran it and administrators; the
+  last 64 KiB are kept. `fail` stops the run.
+- Large whole numbers stay exact. Decimals a float would change arrive as text.
+
+**Only new rows.** Usually nothing has to be remembered: ask the target how far
+it is. A cell `last` on the target connection reads
+`SELECT COALESCE(MAX(id), 0) AS id FROM target_table`, and the source cell, a
+template that depends on `last`, goes on from there:
+
+```sql
+SELECT id, name FROM my_table
+WHERE id > {{ param (index .cells.last 0).id }} ORDER BY id
+```
+
+`ctx.batches` and `ctx.run` run `last` first by themselves. Any column that grows
+does, such as a time of change.
+
+A program reaches nothing else: no network, files or connections of its own.
+The cells it runs keep their own rules, allowed paths and grants, and changing a
+program takes write access to what those cells write to. The number of
+cells and emails is not limited: a program ends with the longest run set under
+*Server limits*, or the cell's own timeout. Its memory has no limit either, so
+give the setting some thought. A run lists the last 200 cells each program ran,
+keeps failed ones longest and counts the rest.
+
+A production write asks for a confirmation when the program gets to it, with
+the exact request or SQL, and the program waits up to ten minutes. *Allow all* also
+allows what the same cell writes later in that run, unseen, except a first
+UPDATE or DELETE without WHERE. Answering no
+stops the program; what it sent before stays. **Run without asking** lists the
+cells that write to production or may empty a table; once turned on, every
+later run of the notebook goes without these questions, also in the background,
+until you turn it off. It holds for you in that browser, also after your own
+saves there; when someone else saves the notebook you are asked again. Agents
+and endpoints cannot use it.
+In a schedule only the target's
+own permission for schedules allows such a write. **Preview writes** runs the
+program up to its first write or email and shows that one. The run history
+groups the cells a program ran under it; click the program to see them.
+
+Path, headers and body of a sink are templates with `.data`, `.cells`, `.user`
+(the username the run uses) and `.rows`, with the same functions as SQL
+templates. Printed values are escaped for their place: URL-encoded in the path
+and written as JSON in the body (a path value holding `/`, `\`, `%` or `;` is
+refused), so `{{ .data.dry_run }}` stands without
+quotes. Loops are not available; `{{ .rows | json }}` writes the list.
+
+- **Batch** is the most rows of one request, up to 10,000. With a batch of 1
+  the row is `.row`, also in the path.
+- **Keep together by column** never splits rows with the same value over two
+  requests, so the API can keep a group in one transaction. A group larger
+  than the batch is an error.
+- **Send as null** lists texts sent as JSON `null`, such as `["", "null"]`.
+- The first refused request stops the cell and shows the API's own answer,
+  unless *Continue after a refused request* is on; the cell fails either way.
+
+All rows are read, and every request is rendered and checked, before the first
+one is sent. Rows are held in memory, up to the server's row limit and 64 MiB
+of requests; rows taken from another cell also count towards the notebook's
+result budget; a query that returns more is refused rather than sent in part.
+Requests are not one transaction: those accepted stay when a later one fails.
+Nothing is sent again automatically. When a request gets no answer, the API may
+still have taken it, so prefer APIs whose writes can be repeated.
+
+**Preview writes** shows the number of requests and the first three. A
+production API asks for a confirmation of exactly these requests. The result
+lists status, rows, time and answer per request; the run history keeps status,
+rows and time only.
+
+#### Example: load a hierarchy
+
+`bulk-import` takes `{"dry_run": bool, "nodes": [...]}`. The source database is
+too old to build JSON itself, which dataport does here.
+
+| Cell | Type | Settings |
+| --- | --- | --- |
+| `nodes` | SQL, source database | `SELECT client, level, node, parent, valid_from, valid_to FROM …` |
+| `push_nodes` | Send to HTTP API | rows of `nodes`; `POST /v1/hierarchies/{{ .data.namespace }}/bulk-import`; batch 5000; keep together by `client`; null `["", "null"]` |
+
+Body, with the parameters `namespace` and `dry_run` (default `true`):
+
+```
+{"dry_run": {{ .data.dry_run }}, "nodes": {{ .rows | json }}}
+```
+
+Run it with `dry_run` true and read the answers, then with
+`{"dry_run": false}`. Running it once more should report every node as
+unchanged.
+
+#### Example: remove what the source no longer has
+
+If the API can do this itself, such as with a `terminate_missing` option of
+`bulk-import`, set that in the body and stop here. Otherwise add per-row
+requests:
+
+| Cell | Type | Settings |
+| --- | --- | --- |
+| `service` | Read from HTTP API | `/v1/hierarchies/{{ .data.namespace }}/merchant`, list `nodes`, with the paging and total of the API |
+| `extra` | Compare | rows of `service` missing in `nodes`, keys `level, node` |
+| `guard` | Check | rows of `extra`, at most 100 |
+| `terminate` | Send to HTTP API | rows of `guard`; batch 1; `POST /v1/hierarchies/{{ .data.namespace }}/{{ .row.level }}/{{ .row.node }}/terminate` |
+
+This path has no dry run, so use **Preview writes** first. A comparison refuses
+a cell whose rows were cut by a row limit, and an empty second cell unless
+allowed, since either would remove nodes that still exist.
 
 ### Import/export and Saz compatibility
 
@@ -1307,19 +1629,38 @@ same rules as the workspace:
 
 - `dataport_list_notebooks`, `dataport_get_notebook`: the notebooks the user
   owns or that are shared with them, and a notebook's cells (connection
-  names, SQL, flags, dependencies, transfer settings), parameters and version;
+  names, SQL, flags, dependencies, transfer and HTTP settings), parameters and version;
+- `dataport_notebook_guide`: how to choose cells and write programs, with an
+  example and what this server allows; agents read it before writing notebooks
+  with HTTP cells or programs. `dataport_list_connections` tells the requests
+  each HTTP API allows;
 - `dataport_run_notebook`: run the saved draft, or with `published` the
   published snapshot, or one `cell` with its dependencies, with `inputs` for
   its parameters; `preview` renders write cells without running them, and
   `background` returns a run id at once;
 - `dataport_notebook_runs`, `dataport_cancel_notebook_run`: follow and stop
-  the caller's runs (administrators see every run);
+  the caller's runs, of one notebook or all (administrators see every run). One
+  run tells the errors of its cells, unless it uses a connection closed to agents;
+- `dataport_list_notebook_schedules`, `dataport_save_notebook_schedule`,
+  `dataport_run_notebook_schedule`, `dataport_delete_notebook_schedule`: the
+  user's own schedules; administrators may list everyone's. The user confirms
+  a schedule that is turned on, may empty tables, or writes when run now; a client that cannot ask may save it
+  turned off. Its cells must fit the agent's own access. Schedules of service
+  users are changed in dataport only;
+- `dataport_notebook_schedule_mail`: show the email of a schedule for a made-up
+  run, or send it as a test once the user confirms;
 - `dataport_save_notebook`: create a notebook, or replace a draft the user may
   edit; updates need the current `version`, so a concurrent change is never
   overwritten, and cells name connections the user was granted;
+- `dataport_notebook_state`: show what programs remember between runs, or
+  replace it once the user confirms;
 - `dataport_publish_notebook`, `dataport_share_notebook`,
   `dataport_delete_notebook`: owner (or administrator) only. Shares name users
   and groups; the list is replaced as a whole.
+
+Schedules run without asking anyone. When an agent saves the draft or
+publishes the version that a turned-on schedule runs, and it has cells that
+write, or publishes one that writes where endpoints may do so unasked, the user confirms the change first; clients that cannot ask are refused.
 
 Read-only tokens get only the reading and running tools, and their runs
 refuse write and transfer cells. A token or endpoint for one connection only

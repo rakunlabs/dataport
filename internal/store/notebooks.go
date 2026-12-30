@@ -495,13 +495,104 @@ func (s *Store) HeartbeatNotebookRun(ctx context.Context, id string) (bool, erro
 	return n > 0, err
 }
 
+// AskNotebookRun saves a question a running program waits for; an empty key
+// takes it away.
+func (s *Store) AskNotebookRun(ctx context.Context, id, key, question string) error {
+	_, err := s.exec(ctx, "UPDATE "+s.t("notebook_runs")+" SET ask_key = ?, ask = ?, answer = '' WHERE id = ?", key, question, id)
+	return err
+}
+
+// NotebookRunQuestion gives the latest question a run of the user waits
+// for, or ErrNotFound.
+func (s *Store) NotebookRunQuestion(ctx context.Context, notebookID, userID string) (string, error) {
+	var question string
+	err := s.queryRow(ctx, "SELECT ask FROM "+s.t("notebook_runs")+" WHERE notebook_id = ? AND user_id = ? AND status = 'running' AND ask_key <> '' AND answer = '' ORDER BY created_at DESC LIMIT 1", notebookID, userID).Scan(&question)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return question, err
+}
+
+// AnswerNotebookRun answers a question once; false when it is not asked.
+func (s *Store) AnswerNotebookRun(ctx context.Context, id, key, answer string) (bool, error) {
+	if key == "" {
+		return false, nil
+	}
+	res, err := s.exec(ctx, "UPDATE "+s.t("notebook_runs")+" SET answer = ? WHERE id = ? AND ask_key = ? AND answer = '' AND status = 'running'", answer, id, key)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *Store) NotebookRunAnswer(ctx context.Context, id, key string) (string, error) {
+	var answer string
+	err := s.queryRow(ctx, "SELECT answer FROM "+s.t("notebook_runs")+" WHERE id = ? AND ask_key = ?", id, key).Scan(&answer)
+	return answer, err
+}
+
+// RunLost is the error of a run whose server stopped reporting it.
+const RunLost = "worker heartbeat expired"
+
+// SetNotebookRunErrors keeps the sealed errors of a run.
+func (s *Store) SetNotebookRunErrors(ctx context.Context, id, sealed string) error {
+	_, err := s.exec(ctx, "UPDATE "+s.t("notebook_runs")+" SET errors = ? WHERE id = ?", sealed, id)
+	return err
+}
+
+func (s *Store) NotebookRunErrors(ctx context.Context, id string) (string, error) {
+	var sealed string
+	err := s.queryRow(ctx, "SELECT errors FROM "+s.t("notebook_runs")+" WHERE id = ?", id).Scan(&sealed)
+	return sealed, err
+}
+
+// SetNotebookRunOutput keeps what the programs of a run printed, sealed.
+func (s *Store) SetNotebookRunOutput(ctx context.Context, id, sealed string) error {
+	_, err := s.exec(ctx, "UPDATE "+s.t("notebook_runs")+" SET output = ? WHERE id = ?", sealed, id)
+	return err
+}
+
+func (s *Store) NotebookRunOutput(ctx context.Context, id string) (string, error) {
+	var sealed string
+	err := s.queryRow(ctx, "SELECT output FROM "+s.t("notebook_runs")+" WHERE id = ?", id).Scan(&sealed)
+	return sealed, err
+}
+
+// NotebookState gives the sealed state of a notebook and its version, which
+// is 0 while nothing was saved.
+func (s *Store) NotebookState(ctx context.Context, notebookID string) (sealed string, version, updatedAt int64, err error) {
+	err = s.queryRow(ctx, "SELECT value_enc, version, updated_at FROM "+s.t("notebook_state")+" WHERE notebook_id = ?", notebookID).Scan(&sealed, &version, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, 0, nil
+	}
+	return sealed, version, updatedAt, err
+}
+
+// SetNotebookState replaces the state read at version. It reports false when
+// another one was saved since.
+func (s *Store) SetNotebookState(ctx context.Context, notebookID, sealed string, version int64) (bool, error) {
+	var res sql.Result
+	var err error
+	if version == 0 {
+		res, err = s.exec(ctx, "INSERT INTO "+s.t("notebook_state")+" (notebook_id, value_enc, version, updated_at) VALUES (?, ?, 1, ?) ON CONFLICT (notebook_id) DO NOTHING", notebookID, sealed, now())
+	} else {
+		res, err = s.exec(ctx, "UPDATE "+s.t("notebook_state")+" SET value_enc = ?, version = version + 1, updated_at = ? WHERE notebook_id = ? AND version = ?", sealed, now(), notebookID, version)
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 func (s *Store) CancelNotebookRun(ctx context.Context, id string) error {
 	_, err := s.exec(ctx, "UPDATE "+s.t("notebook_runs")+" SET cancel_requested = 1 WHERE id = ? AND status = 'running'", id)
 	return err
 }
 
 func (s *Store) MaintainNotebookRuns(ctx context.Context, staleBefore, deleteBefore int64) error {
-	if _, err := s.exec(ctx, "UPDATE "+s.t("notebook_runs")+" SET status = 'failed', info = ?, updated_at = ? WHERE status = 'running' AND updated_at < ?", `{"error":"worker heartbeat expired"}`, now(), staleBefore); err != nil {
+	if _, err := s.exec(ctx, "UPDATE "+s.t("notebook_runs")+" SET status = 'failed', info = ?, updated_at = ?, ask_key = '', ask = '' WHERE status = 'running' AND updated_at < ?", `{"error":"`+RunLost+`"}`, now(), staleBefore); err != nil {
 		return err
 	}
 	_, err := s.exec(ctx, "DELETE FROM "+s.t("notebook_runs")+" WHERE status <> 'running' AND created_at < ?", deleteBefore)

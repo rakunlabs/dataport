@@ -7,6 +7,8 @@ export interface User {
   email: string;
   role: Role;
   disabled: boolean;
+  // Cannot sign in; only schedules run as it.
+  service?: boolean;
   created_at: number;
   updated_at: number;
   last_login_at: number;

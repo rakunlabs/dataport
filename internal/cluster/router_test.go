@@ -270,6 +270,23 @@ func TestTransferAcrossOwners(t *testing.T) {
 		t.Fatalf("copied rows: %+v %v", res, err)
 	}
 
+	// A query is read row by row from the replica that owns its pool.
+	for _, rep := range rs {
+		n := 0
+		if err := rep.r.StreamQuery(ctx, connA, "", engine.QueryTransferRequest{SQL: "SELECT * FROM items"}, func(columns []string, row []any) error {
+			n++
+			if len(columns) != len(row) {
+				t.Errorf("%v %v", columns, row)
+			}
+			return nil
+		}); err != nil || n == 0 {
+			t.Fatal(n, err)
+		}
+		stop := errors.New("enough")
+		if err := rep.r.StreamQuery(ctx, connA, "", engine.QueryTransferRequest{SQL: "SELECT * FROM items"}, func([]string, []any) error { return stop }); !errors.Is(err, stop) {
+			t.Fatal(err)
+		}
+	}
 	tr, err := rs[0].r.QueryTransfer(ctx, connA, "", connB, "", engine.QueryTransferRequest{
 		SQL:    "SELECT id, name FROM items WHERE id > ?",
 		Args:   []any{int64(1)},
@@ -277,6 +294,17 @@ func TestTransferAcrossOwners(t *testing.T) {
 	})
 	if err != nil || tr.Inserted != 2 {
 		t.Fatalf("query transfer: %+v %v", tr, err)
+	}
+
+	// Rows of a program travel with the request to the owner of the target.
+	for i, rep := range rs {
+		tr, err := rep.r.QueryTransfer(ctx, nil, "", connB, "", engine.QueryTransferRequest{
+			Given: true, Columns: []string{"id", "name"}, Rows: [][]any{{int64(100 + i), nil}, {int64(200 + i), "x"}},
+			Target: notebook.Transfer{ConnectionID: "B", Table: "copied", Batch: 10},
+		})
+		if err != nil || tr.Inserted != 2 {
+			t.Fatalf("given rows: %+v %v", tr, err)
+		}
 	}
 
 	if rs[0].m.HasPool("B") || rs[1].m.HasPool("A") {

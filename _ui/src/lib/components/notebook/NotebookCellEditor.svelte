@@ -1,14 +1,18 @@
 <script lang="ts">
   import { Play, ArrowUp, ArrowDown, CopyPlus, Trash2, ChevronDown, ChevronRight, SlidersHorizontal, GitBranch, Rows3, Timer, Maximize2, Minimize2 } from '@lucide/svelte';
   import { drag } from '@/lib/helper/drag';
-  import type { NotebookCell } from '@/lib/api/notebooks';
-  import { connection, notebookConnections, type Tab } from '@/lib/stores/workspace.svelte';
+  import { cellType, setCellType, takesSql, type NotebookCell, type NotebookCellType } from '@/lib/api/notebooks';
+  import { connection, httpConnections, notebookConnections, type Tab } from '@/lib/stores/workspace.svelte';
   import { t } from '@/lib/i18n/index.svelte';
   import { editorOptions } from '@/lib/helper/editorOptions';
   import { prefs } from '@/lib/stores/prefs.svelte';
   import SqlEditor from '@/lib/components/editor/SqlEditor.svelte';
   import { registerEditor } from '@/lib/stores/editors.svelte';
   import NotebookTransfer from '@/lib/components/notebook/NotebookTransfer.svelte';
+  import NotebookProgram from '@/lib/components/notebook/NotebookProgram.svelte';
+  import ProgramEditor from '@/lib/components/editor/ProgramEditor.svelte';
+  import { session } from '@/lib/stores/session.svelte';
+  import NotebookHttp from '@/lib/components/notebook/NotebookHttp.svelte';
 
   let {
     tab,
@@ -42,10 +46,34 @@
 
   const conn = $derived(connection(cell.connection_id));
   let settings = $state(false);
+
+  const type = $derived(cellType(cell));
+  const hasSql = $derived(takesSql(cell));
+  // SQL put aside while the cell takes none comes back with the next type
+  // that runs it.
+  let asideSql = '';
+  let asideConnection = '';
+  function fitSql() {
+    const sql = takesSql(cell);
+    if (!sql && cell.sql) {
+      asideSql = cell.sql;
+      cell.sql = '';
+    } else if (sql && !cell.sql) cell.sql = asideSql || 'SELECT 1;';
+    const choices = cell.request ? httpConnections() : sql ? notebookConnections() : [];
+    if (!choices.some((c) => c.id === cell.connection_id)) {
+      if (notebookConnections().some((c) => c.id === cell.connection_id)) asideConnection = cell.connection_id;
+      cell.connection_id = choices.find((c) => c.id === asideConnection)?.id ?? (cell.request ? (choices[0]?.id ?? '') : '');
+    }
+  }
+  function setType(next: NotebookCellType) {
+    setCellType(cell, next, httpConnections().find((c) => !c.read_only)?.id);
+    fitSql();
+    changed();
+  }
   // The editor grows with its SQL, from 3 to 24 lines, then scrolls; the
   // extra pixels are its padding and a horizontal scrollbar.
   const lineHeight = $derived(Math.round(prefs.editorFontSize * prefs.lineHeight));
-  const fitHeight = $derived(Math.min(24, Math.max(3, cell.sql.split('\n').length)) * lineHeight + 24);
+  const fitHeight = $derived(Math.min(24, Math.max(3, (cell.program?.code ?? cell.sql).split('\n').length)) * lineHeight + 24);
   // A height the user dragged the editor to wins over the fit, until a
   // double-click on the handle fits it again.
   let dragged = $state(0);
@@ -91,7 +119,7 @@
     <button class="icon-btn shrink-0" onclick={() => { cell.collapsed = !cell.collapsed; if (editable) changed(); }} title={t(cell.collapsed ? 'notebook.expand' : 'notebook.collapse')} aria-label={t(cell.collapsed ? 'notebook.expand' : 'notebook.collapse')} aria-expanded={!cell.collapsed}>{#if cell.collapsed}<ChevronRight size={14} />{:else}<ChevronDown size={14} />{/if}</button>
     <span class="w-5 shrink-0 text-center font-mono text-xs text-faint">{i + 1}</span>
     <input class="input w-32 shrink-0 font-mono text-xs" bind:value={cell.path} oninput={changed} readonly={!editable || busy || tab.running} aria-label={t('notebook.path')} />
-    <select class="input w-44 shrink-0 text-xs" bind:value={cell.connection_id} disabled={!editable || busy || tab.running} onchange={changed} aria-label={t('notebook.connection')}><option value="">{t('notebook.chooseConnection')}</option>{#each notebookConnections() as c}<option value={c.id}>{c.name}</option>{/each}</select>
+    {#if hasSql || cell.request}<select class="input w-44 shrink-0 text-xs" bind:value={cell.connection_id} disabled={!editable || busy || tab.running} onchange={changed} aria-label={t('notebook.connection')}><option value="">{t('notebook.chooseConnection')}</option>{#each cell.request ? httpConnections() : notebookConnections() as c}<option value={c.id}>{c.name}</option>{/each}</select>{/if}
     {#if conn?.production}<span class="pill-prod">{t('conn.prodShort')}</span>{/if}
     <span class={cell.write ? 'pill-rw' : 'pill-ro'}>{t(cell.write ? 'notebook.write' : 'notebook.readOnly')}</span>
     <div class="flex-1"></div>
@@ -106,17 +134,30 @@
     {#if editable || cell.description}
       <input class="h-7 w-full border-t border-line-soft bg-transparent px-3 text-xs text-fg-2 outline-none placeholder:text-faint focus:bg-panel" bind:value={cell.description} readonly={!editable || busy || tab.running} oninput={changed} placeholder={t('notebook.description')} aria-label={t('notebook.description')} />
     {/if}
+    {#if hasSql || cell.program}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="isolate border-y border-line-soft {full ? 'min-h-0 flex-1' : ''}" style={full ? '' : `height:${editorHeight}px`} onfocusin={claim}><SqlEditor bind:this={editor} value={cell.sql} dbType={conn?.db_type || 'postgres'} onchange={(v) => { cell.sql = v; changed(); }} onrun={() => run(cell.path)} runsWhole onsave={save} readonly={!editable || busy || tab.running} options={editorOptions(prefs)} /></div>
+    <div class="isolate border-y border-line-soft {full ? 'min-h-0 flex-1' : ''}" style={full ? '' : `height:${editorHeight}px`} onfocusin={claim}>{#if cell.program}{@const program = cell.program}<ProgramEditor value={program.code} reads={cell.dependencies} calls={program.calls} onchange={(v) => { program.code = v; changed(); }} onrun={() => run(cell.path)} onsave={save} readonly={!editable || busy || tab.running} options={editorOptions(prefs)} />{:else}<SqlEditor bind:this={editor} value={cell.sql} dbType={conn?.db_type || 'postgres'} onchange={(v) => { cell.sql = v; changed(); }} onrun={() => run(cell.path)} runsWhole onsave={save} readonly={!editable || busy || tab.running} options={editorOptions(prefs)} />{/if}</div>
     {#if !full}
       <div class="-mt-px h-1.5 cursor-row-resize transition-colors hover:bg-accent/50" onpointerdown={resizeEditor} ondblclick={() => (dragged = 0)} role="separator" aria-orientation="horizontal" aria-label={t('notebook.resizeEditor')} title={t('notebook.resizeEditor')}></div>
     {/if}
+    {/if}
     <div class="flex min-h-8 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 px-3 py-1 text-xs">
       <fieldset disabled={!editable || busy || tab.running} class="flex flex-wrap items-center gap-x-4 gap-y-1">
-        {#each ['enabled', 'output', 'template', 'write'] as key}
-          <label class="flex items-center gap-1.5"><input type="checkbox" disabled={key === 'write' && !!cell.transfer} checked={cell[key as 'enabled']} onchange={(e) => { cell[key as 'enabled'] = e.currentTarget.checked; changed(); }} />{t(`notebook.${key}`)}</label>
+        {#each hasSql ? ['enabled', 'output', 'template', 'write'] : ['enabled', 'output'] as key}
+          <label class="flex items-center gap-1.5"><input type="checkbox" disabled={key === 'write' && type !== 'sql'} checked={cell[key as 'enabled']} onchange={(e) => { cell[key as 'enabled'] = e.currentTarget.checked; changed(); }} />{t(`notebook.${key}`)}</label>
         {/each}
-        <label class="flex items-center gap-1.5"><input type="checkbox" checked={!!cell.transfer} onchange={(e) => { cell.transfer = e.currentTarget.checked ? { connection_id: '', schema: '', table: '', wipe: false, batch: 100, skip_error: '', mappings: [] } : undefined; if (cell.transfer) cell.write = true; changed(); }} />{t('notebook.transfer')}</label>
+        <label class="flex items-center gap-1.5" title={t('notebook.manualHint')}><input type="checkbox" checked={!!cell.manual} disabled={!!cell.sink?.given || !!cell.transfer?.given} onchange={(e) => { cell.manual = e.currentTarget.checked || undefined; changed(); }} />{t('notebook.manual')}</label>
+        <label class="flex items-center gap-1.5">{t('notebook.cellType')}
+          <select class="input h-6 w-auto py-0 text-xs" value={type} onchange={(e) => setType(e.currentTarget.value as NotebookCellType)}>
+            <option value="sql">SQL</option>
+            <option value="transfer">{t('notebook.transfer')}</option>
+            <option value="sink">{t('notebook.httpSink')}</option>
+            <option value="request">{t('notebook.httpSource')}</option>
+            <option value="compare">{t('notebook.compare')}</option>
+            <option value="check">{t('notebook.check')}</option>
+            {#if session.user?.notebook_programs || cell.program}<option value="program">{t('notebook.program')}</option>{/if}
+          </select>
+        </label>
       </fieldset>
       <div class="ml-auto flex min-w-0 items-center gap-1.5">
         <!-- What differs from the defaults shows while the settings are closed. -->
@@ -137,6 +178,8 @@
         <label class="flex flex-col gap-1 text-fg-2">{t('notebook.timeout')}<input class="input text-xs tabular-nums" type="number" min="0" max="86400" bind:value={cell.timeout_sec} oninput={changed} /></label>
       </fieldset>
     {/if}
-    <div class={full ? 'max-h-[45vh] shrink-0 overflow-auto' : ''}><NotebookTransfer {cell} onchange={changed} disabled={!editable || busy || tab.running} /></div>
+    <div class={full ? 'max-h-[45vh] shrink-0 overflow-auto' : ''}><NotebookTransfer {cell} onchange={changed} onsource={() => { fitSql(); changed(); }} disabled={!editable || busy || tab.running} />
+      <NotebookProgram {cell} others={(tab.notebook?.document.cells ?? []).filter((c) => c.id !== cell.id)} onchange={changed} disabled={!editable || busy || tab.running} />
+      <NotebookHttp {cell} paths={(tab.notebook?.document.cells ?? []).filter((c) => c.id !== cell.id && !c.write).map((c) => c.path)} onchange={changed} onsource={() => { fitSql(); changed(); }} disabled={!editable || busy || tab.running} /></div>
   {/if}
 </section>

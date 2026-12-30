@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/rakunlabs/dataport/internal/engine"
 	"github.com/rakunlabs/dataport/internal/notebook"
 	"github.com/rakunlabs/dataport/internal/store"
 )
@@ -115,6 +116,7 @@ func (s *Server) storeNotebook(ctx context.Context, user *store.User, existing *
 	if req.Name == "" || len(req.Name) > 160 || !notebook.PathPattern.MatchString(req.Path) {
 		return nil, refuse(http.StatusBadRequest, "a name and a valid notebook path are required")
 	}
+	req.Document.Normalize()
 	if err := req.Document.Validate(); err != nil {
 		return nil, refuse(http.StatusBadRequest, err.Error())
 	}
@@ -136,13 +138,42 @@ func (s *Server) storeNotebook(ctx context.Context, user *store.User, existing *
 		before = normalizedCopy(existing.Document)
 	}
 	for i, c := range req.Document.Cells {
-		g, err := s.store.GetGrant(ctx, user, c.ConnectionID)
-		if err != nil || g.Connection.HideNotebooks {
-			return nil, refuse(http.StatusForbidden, "cell "+c.Path+" names a connection not shared with you")
-		}
 		unchanged := sameWriteCell(before, next, next.Cells[i])
-		if c.Write && c.Transfer == nil && g.ReadOnly && !unchanged {
-			return nil, refuse(http.StatusForbidden, "cell "+c.Path+" writes to a connection that is read-only for you")
+		if c.ConnectionID != "" {
+			g, err := s.store.GetGrant(ctx, user, c.ConnectionID)
+			if err != nil || g.Connection.HideNotebooks {
+				return nil, refuse(http.StatusForbidden, "cell "+c.Path+" names a connection not shared with you")
+			}
+			if (engine.KindOf(g.Connection.DBType) == engine.KindHTTP) != (c.Request != nil) {
+				return nil, refuse(http.StatusBadRequest, "cell "+c.Path+": SQL runs on a database and an HTTP source reads from an HTTP API connection")
+			}
+			if c.Write && c.Transfer == nil && c.Sink == nil && g.ReadOnly && !unchanged {
+				return nil, refuse(http.StatusForbidden, "cell "+c.Path+" writes to a connection that is read-only for you")
+			}
+		}
+		if c.Sink != nil {
+			dst, err := s.store.GetGrant(ctx, user, c.Sink.ConnectionID)
+			if err != nil || dst.Connection.HideNotebooks {
+				return nil, refuse(http.StatusForbidden, "the HTTP target of cell "+c.Path+" is not shared with you")
+			}
+			if engine.KindOf(dst.Connection.DBType) != engine.KindHTTP {
+				return nil, refuse(http.StatusBadRequest, "the target of cell "+c.Path+" is not an HTTP API connection")
+			}
+			if dst.ReadOnly && !unchanged {
+				return nil, refuse(http.StatusForbidden, "the HTTP target of cell "+c.Path+" is read-only for you")
+			}
+		}
+		if c.Program != nil && !unchanged {
+			if !s.notebookCfg().Programs {
+				return nil, refuse(http.StatusForbidden, errProgramsOff.Error())
+			}
+			// A program decides what the cells it runs write, so changing it
+			// takes the write grants those cells take.
+			for _, path := range c.Program.Calls {
+				if err := s.mayWriteCell(ctx, user, req.Document, path); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if c.Transfer != nil {
 			dst, err := s.store.GetGrant(ctx, user, c.Transfer.ConnectionID)
@@ -170,6 +201,25 @@ func (s *Server) storeNotebook(ctx context.Context, user *store.User, existing *
 		}
 	}
 	return n, nil
+}
+
+// mayWriteCell refuses a cell that writes where the user may not.
+func (s *Server) mayWriteCell(ctx context.Context, user *store.User, doc notebook.Document, path string) error {
+	c, _ := cellByPath(doc, path)
+	if !c.Write {
+		return nil
+	}
+	id := c.ConnectionID
+	switch {
+	case c.Sink != nil:
+		id = c.Sink.ConnectionID
+	case c.Transfer != nil:
+		id = c.Transfer.ConnectionID
+	}
+	if g, err := s.store.GetGrant(ctx, user, id); err != nil || g.ReadOnly {
+		return refuse(http.StatusForbidden, "the program runs cell "+path+", which writes where you may not")
+	}
+	return nil
 }
 
 // writeNotebookError answers a refusal with its status and anything else as
@@ -239,11 +289,13 @@ func (s *Server) deleteNotebook(w http.ResponseWriter, r *http.Request) {
 func sameWriteCell(before, next notebook.Document, c notebook.Cell) bool {
 	old, ok := cellByID(before, c.ID)
 	if !ok || old.Write != c.Write || old.Enabled != c.Enabled || old.ConnectionID != c.ConnectionID || old.SQL != c.SQL ||
-		old.Template != c.Template || !reflect.DeepEqual(old.Transfer, c.Transfer) {
+		old.Template != c.Template || !reflect.DeepEqual(old.Transfer, c.Transfer) || !reflect.DeepEqual(old.Sink, c.Sink) ||
+		old.Manual != c.Manual || !reflect.DeepEqual(old.Program, c.Program) {
 		return false
 	}
 
-	if !c.Template {
+	// The path, headers and body of a sink are always templates.
+	if !c.Template && c.Sink == nil && c.Program == nil {
 		return true
 	}
 
@@ -265,7 +317,8 @@ func sameWriteCell(before, next notebook.Document, c notebook.Cell) bool {
 			a, okA := cellByPath(before, path)
 			b, okB := cellByPath(next, path)
 			if !okA || !okB || a.ConnectionID != b.ConnectionID || a.SQL != b.SQL || a.Template != b.Template ||
-				a.Enabled != b.Enabled || !slices.Equal(a.Dependencies, b.Dependencies) || !same(b.Dependencies) {
+				a.Enabled != b.Enabled || a.MaxRows != b.MaxRows || !reflect.DeepEqual(a.Request, b.Request) || !reflect.DeepEqual(a.Compare, b.Compare) || !reflect.DeepEqual(a.Check, b.Check) || !reflect.DeepEqual(a.Program, b.Program) ||
+				!slices.Equal(a.Dependencies, b.Dependencies) || !same(append(b.Needs(), b.Calls()...)) {
 				return false
 			}
 		}
@@ -273,7 +326,7 @@ func sameWriteCell(before, next notebook.Document, c notebook.Cell) bool {
 		return true
 	}
 
-	return same(c.Dependencies)
+	return same(append(c.Needs(), c.Calls()...))
 }
 
 // normalizedCopy normalizes a copy of d, leaving d as it was.
@@ -285,6 +338,18 @@ func normalizedCopy(d notebook.Document) notebook.Document {
 			tr := *c.Transfer
 			tr.Mappings = slices.Clone(tr.Mappings)
 			c.Transfer = &tr
+		}
+		if c.Sink != nil {
+			sink := *c.Sink
+			c.Sink = &sink
+		}
+		if c.Request != nil {
+			request := *c.Request
+			c.Request = &request
+		}
+		if c.Program != nil {
+			program := *c.Program
+			c.Program = &program
 		}
 		out.Cells[i] = c
 	}

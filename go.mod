@@ -46,6 +46,7 @@ require (
 	github.com/spf13/cast v1.10.0
 	github.com/trinodb/trino-go-client v1.6.0
 	go.mongodb.org/mongo-driver/v2 v2.11.0
+	go.starlark.net v0.0.0-20261221180255-43101ead1d42
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
 	modernc.org/sqlite v1.64.0

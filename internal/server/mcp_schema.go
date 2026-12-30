@@ -52,6 +52,7 @@ func (s *Server) mcpConnections(ctx context.Context, caller *mcpCaller) ([]mcpCo
 			Description: c.Description,
 			DBType:      c.DBType,
 			Kind:        engine.KindOf(c.DBType),
+			Requests:    allowedRequests(c.DBType, c.Options),
 			Database:    c.Database,
 			Access:      mode,
 			Writable:    mode.AtLeast(store.MCPWrite),

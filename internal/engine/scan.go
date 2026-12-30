@@ -145,6 +145,9 @@ func Portable(v any) any {
 	return jsonValue(v)
 }
 
+// GridValue is a scanned value as the result grid shows it.
+func GridValue(v any) any { return jsonValue(v) }
+
 // jsonValue converts a scanned value into something JSON and JavaScript can
 // show without losing information.
 func jsonValue(v any) any {

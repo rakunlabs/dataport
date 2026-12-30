@@ -217,6 +217,7 @@ func mcpInstructions(cfg config.MCP, readOnly, notebooks bool) string {
 		mcpToolPrefix + "document_aggregate with filters in Extended JSON; on DynamoDB, " + mcpToolPrefix + "document_statement runs PartiQL.\n")
 	b.WriteString("- Connections of kind keyvalue (Redis, Valkey) run no SQL either: use " + mcpToolPrefix + "kv_scan to find keys (never KEYS *), " +
 		mcpToolPrefix + "kv_get to read one, and " + mcpToolPrefix + "kv_command for other commands.\n")
+	b.WriteString("- Connections of kind http are APIs that only notebook cells use; no query tool works on them.\n")
 
 	if readOnly {
 		b.WriteString("- This token is read-only: no write tool is available. If the user needs a change, tell them to make it in dataport.\n")
@@ -236,9 +237,11 @@ func mcpInstructions(cfg config.MCP, readOnly, notebooks bool) string {
 	b.WriteString("\nNotebooks: " + mcpToolPrefix + "list_notebooks, " + mcpToolPrefix + "get_notebook and " + mcpToolPrefix + "run_notebook work with the user's saved SQL notebooks; ")
 	b.WriteString("cells run in dependency order and each is its own transaction. Read a notebook before changing or running it. ")
 	b.WriteString("In template cells bind every value with {{ param ... }}; never quote or print values into SQL.\n")
+	b.WriteString("Notebooks also move data: cells read from and send to HTTP APIs (connections of kind http), compare rows, and run Starlark programs that loop over large tables in batches, write the changed rows into tables and send email. ")
+	b.WriteString("Read " + mcpToolPrefix + "notebook_guide before writing such a notebook: it has the steps, recipes and examples to copy. " + mcpToolPrefix + "list_notebook_schedules shows what runs on a schedule.\n")
 
 	if !readOnly {
-		b.WriteString("Only save, publish, share or delete notebooks when the user asked for it; " + mcpToolPrefix + "save_notebook replaces the whole document and needs the current version.\n")
+		b.WriteString("Only save, publish, schedule, share or delete notebooks when the user asked for it; " + mcpToolPrefix + "save_notebook replaces the whole document and needs the current version.\n")
 	}
 
 	return b.String()

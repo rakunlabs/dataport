@@ -357,9 +357,14 @@ func (r *Router) QueryTransfer(ctx context.Context, src *store.Connection, srcPa
 		return nil, err
 	}
 
-	srcCopy := *src
+	// Rows that come with the request have no source connection.
+	var from *store.Connection
+	if src != nil {
+		srcCopy := *src
+		from = &srcCopy
+	}
 
-	res, err := r.do(ctx, dst, dstPassword, &callRequest{Op: opQueryTransfer, Src: &srcCopy, SrcSecret: secret, QueryTransfer: req}, func(ctx context.Context) error {
+	res, err := r.do(ctx, dst, dstPassword, &callRequest{Op: opQueryTransfer, Src: from, SrcSecret: secret, QueryTransfer: req}, func(ctx context.Context) error {
 		out, err = r.QueryTransferFrom(ctx, src, r.querySource(src, srcPassword, req), dst, dstPassword, req)
 
 		return err
@@ -369,6 +374,11 @@ func (r *Router) QueryTransfer(ctx context.Context, src *store.Connection, srcPa
 	}
 
 	return out, err
+}
+
+// StreamQuery reads a query where the pool of its connection is owned.
+func (r *Router) StreamQuery(ctx context.Context, c *store.Connection, password string, req engine.QueryTransferRequest, fn func(columns []string, row []any) error) error {
+	return engine.EachRow(ctx, r.querySource(c, password, req), fn)
 }
 
 // tableSource reads the tables of src where its pool is owned.
@@ -453,6 +463,10 @@ func (s *remoteSource) Stream(ctx context.Context, schema, table string, columns
 // querySource runs the query of a query transfer where the source pool is
 // owned.
 func (r *Router) querySource(src *store.Connection, password string, req engine.QueryTransferRequest) engine.QueryRows {
+	if req.Given {
+		return r.QuerySource(nil, "", req)
+	}
+
 	return func(ctx context.Context, fn func(ctx context.Context, targets []string, rows func(engine.RowFunc) error) error) error {
 		key := engine.PoolKey(src)
 
@@ -589,7 +603,7 @@ func (r *Router) exec(ctx context.Context, req *callRequest, fw *frameWriter) *c
 			})
 		case opTransfer, opQueryTransfer:
 			src := req.Src
-			if src == nil {
+			if src == nil && (req.Op == opTransfer || !req.QueryTransfer.Given) {
 				return errors.New("transfer without a source")
 			}
 

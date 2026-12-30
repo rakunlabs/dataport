@@ -141,7 +141,8 @@ func (req *connectionRequest) apply(c *store.Connection) {
 	c.HideNotebooks = req.HideNotebooks
 	c.HideMCP = req.HideMCP || req.NotebookOnly
 	c.NotebookOnly = req.NotebookOnly
-	c.AllowClone = req.AllowClone
+	// Which HTTP APIs may be called is the admin's choice alone.
+	c.AllowClone = req.AllowClone && engine.KindOf(req.DBType) != engine.KindHTTP
 }
 
 // adminListConnections lists the shared connections, then the personal

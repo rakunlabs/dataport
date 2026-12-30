@@ -62,11 +62,27 @@ func canElicit(req *mcp.CallToolRequest) bool {
 // elicitConfirmation asks the user, through the MCP client, to confirm what
 // msg shows. Clients that cannot ask are refused.
 func elicitConfirmation(ctx context.Context, req *mcp.CallToolRequest, msg, title string) error {
+	_, err := elicitAnswer(ctx, req, msg, title, "")
+
+	return err
+}
+
+// elicitAnswer is elicitConfirmation that may also offer to allow what
+// follows, under the title all.
+func elicitAnswer(ctx context.Context, req *mcp.CallToolRequest, msg, title, all string) (bool, error) {
 	refused := errors.New("this needs the user's confirmation, which this MCP client cannot ask for. " +
 		"Show the SQL to the user and let them run it in dataport")
 
 	if !canElicit(req) {
-		return refused
+		return false, refused
+	}
+
+	properties := map[string]any{
+		"confirm": map[string]any{"type": "boolean", "title": title, "description": "Allow exactly what is shown"},
+	}
+	if all != "" {
+		properties["confirm"] = map[string]any{"type": "boolean", "title": title, "description": "Allow exactly this step"}
+		properties["all"] = map[string]any{"type": "boolean", "title": all, "default": false}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -75,20 +91,18 @@ func elicitConfirmation(ctx context.Context, req *mcp.CallToolRequest, msg, titl
 	res, err := req.Session.Elicit(ctx, &mcp.ElicitParams{
 		Message: msg,
 		RequestedSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"confirm": map[string]any{"type": "boolean", "title": title, "description": "Run exactly this SQL with these values"},
-			},
-			"required": []string{"confirm"},
+			"type":       "object",
+			"properties": properties,
+			"required":   []string{"confirm"},
 		},
 	})
 	if err != nil {
-		return refused
+		return false, refused
 	}
 
 	if res.Action != "accept" || res.Content["confirm"] != true {
-		return errors.New("the user did not confirm the change; nothing was run")
+		return false, errors.New("the user did not confirm the change; nothing was run")
 	}
 
-	return nil
+	return res.Content["all"] == true, nil
 }

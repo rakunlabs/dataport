@@ -13,6 +13,8 @@ export interface Me {
   can_use_notebooks?: boolean;
   // Every notebook is open to everyone who may use notebooks.
   notebooks_shared?: boolean;
+  // Cells may be Starlark programs.
+  notebook_programs?: boolean;
   // The user may build and refresh documentation; others only read it.
   can_build_docs?: boolean;
   // The SSO providers linked to the user, who then has no password here.

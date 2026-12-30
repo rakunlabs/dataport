@@ -35,3 +35,16 @@ test('unsupported encoding is rejected; skip without a message skips every row e
   const matched = importNotebook(raw, connections).document.cells[0].transfer;
   assert.equal(matched.skip_all, false); assert.equal(matched.skip_error, 'duplicate key');
 });
+test('HTTP cells keep their settings and drop unknown connections', () => {
+  const cells = [
+    { path: 'service', connection_id: 'target', request: { path: '/v1/items', rows: 'items', paging: { type: 'link', start: 0 } } },
+    { path: 'guard', check: { from: 'extra', max: 5 } },
+    { path: 'extra', compare: { left: 'service', right: 'source', keys: ['id'] } },
+    { path: 'push', write: true, sink: { connection_id: 'elsewhere', from: 'extra', method: 'POST', path: '/v1/x', body: '', batch: 1 } },
+  ];
+  const [service, guard, extra, push] = importNotebook({ document: { cells } }, connections).document.cells;
+  assert.equal(service.request.rows, 'items'); assert.equal(service.sql, '');
+  assert.equal(service.request.paging.type, 'link'); assert.equal(guard.check.max, 5);
+  assert.deepEqual(extra.compare.keys, ['id']);
+  assert.equal(push.sink.connection_id, ''); assert.equal(push.sink.from, 'extra');
+});

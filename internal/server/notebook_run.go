@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -110,6 +111,9 @@ type notebookRunRequest struct {
 	Background bool           `json:"background"`
 	// A confirmation binds the exact SQL, bound values and connection.
 	Confirmations map[string]string `json:"confirmations"`
+	// AllowWrites is the user's consent, given before the run, to all of its
+	// writes, also those that change every row. Only the workspace can give it.
+	AllowWrites bool `json:"allow_writes"`
 	// Skip leaves out the first rows of a cell's results, for paging
 	// through them from MCP; by cell path.
 	Skip map[string]int `json:"-"`
@@ -128,11 +132,21 @@ type notebookCellResult struct {
 	// Confirmation: on a production connection, or with an UPDATE or
 	// DELETE without WHERE.
 	NeedsConfirmation bool `json:"needs_confirmation,omitempty"`
+	// everyRow marks a write that changes every row of a table.
+	everyRow bool
 	// Connection names the connection the cell ran on, StartedAt when it
 	// started (Unix ms) and Rows the rows it read or changed.
 	Connection string `json:"connection,omitempty"`
 	StartedAt  int64  `json:"started_at,omitempty"`
 	Rows       int64  `json:"rows,omitempty"`
+	// HTTP counts the requests of an HTTP cell.
+	HTTP *httpSummary `json:"http,omitempty"`
+	// CalledBy names the program that ran the cell.
+	CalledBy string `json:"called_by,omitempty"`
+	// Batches counts the parts a program read the cell in, and Omitted the
+	// earlier cells a program ran that the run leaves out.
+	Batches int `json:"batches,omitempty"`
+	Omitted int `json:"omitted,omitempty"`
 }
 
 type notebookResult struct {
@@ -171,8 +185,8 @@ const methodQuery = "QUERY"
 
 // Published endpoints accept bearer tokens only, not ambient browser cookies.
 // GET and QUERY are always read-only; POST preserves token and grant
-// restrictions. Writes to production are refused (there is no interactive
-// confirmation here). GET takes the input as query parameters, POST and
+// restrictions. Writes to production need an admin's permission on the
+// connection (there is no interactive confirmation here). GET takes the input as query parameters, POST and
 // QUERY as a JSON object in the body.
 func (s *Server) publishedNotebook(w http.ResponseWriter, r *http.Request) {
 	caller, status, msg := s.mcpAuthenticate(r)
@@ -230,7 +244,10 @@ func (s *Server) publishedNotebook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) startNotebookRun(w http.ResponseWriter, r *http.Request, n *store.Notebook, doc notebook.Document, version int, req notebookRunRequest, caller *mcpCaller) {
-	policy := runPolicy{source: "notebook"}
+	policy := runPolicy{source: "notebook", allowWrites: req.AllowWrites, allowEveryRow: req.AllowWrites}
+	if !req.Background {
+		policy.ask = s.askInWorkspace
+	}
 	if caller != nil {
 		// Published endpoints cannot ask anyone to confirm a production
 		// write, and GET never changes data.
@@ -270,6 +287,20 @@ type runPolicy struct {
 	// callers that cannot show the user the SQL to confirm.
 	noProductionWrites bool
 	source             string
+	// scheduled lets a run write to the production connections whose admin
+	// allows schedules to, without anyone confirming.
+	scheduled bool
+	// allowWrites runs production writes without asking, as the user allowed
+	// them all before the run.
+	allowWrites bool
+	// allowEveryRow does the same for writes that change every row of a
+	// table; a schedule may have it.
+	allowEveryRow bool
+	// done is told the outcome of a run that started.
+	done func(notebookResult)
+	// ask has the user confirm a write while a program runs; nil refuses it.
+	// all allows the later writes of the same cell too.
+	ask func(context.Context, *store.NotebookRun, notebookCellResult) (all bool, err error)
 }
 
 // runFailure is a refusal before anything ran, with its HTTP status.
@@ -322,6 +353,9 @@ func (s *Server) beginNotebookRun(ctx context.Context, user *store.User, n *stor
 			return nil, nil, err
 		}
 	}
+	if err := s.programAccess(ctx, user, doc, plan, req, p); err != nil {
+		return nil, nil, err
+	}
 	if req.Preview && req.Background {
 		return nil, nil, refuse(http.StatusBadRequest, "preview cannot run in background")
 	}
@@ -337,8 +371,14 @@ func (s *Server) beginNotebookRun(ctx context.Context, user *store.User, n *stor
 	if req.Background {
 		ctx = context.WithoutCancel(ctx)
 	}
-	// Bound whole-notebook resource use even where query timeouts are disabled.
-	ctx, cancel := context.WithTimeout(ctx, limits.MaxDuration)
+	// Bound whole-notebook resource use even where query timeouts are
+	// disabled, unless an administrator lifted the limit.
+	var cancel context.CancelFunc
+	if limits.MaxDuration > 0 {
+		ctx, cancel = context.WithTimeout(ctx, limits.MaxDuration)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
 	if !s.addWorker() {
 		cancel()
 		s.releaseNotebookSlot()
@@ -351,7 +391,11 @@ func (s *Server) beginNotebookRun(ctx context.Context, user *store.User, n *stor
 		defer s.releaseNotebookSlot()
 		defer stopShutdown()
 		defer cancel()
-		return s.executeNotebook(ctx, user, n, plan, req, run, p)
+		out := s.executeNotebook(ctx, user, n, doc, plan, req, run, p)
+		if p.done != nil {
+			p.done(out)
+		}
+		return out
 	}
 	if req.Background {
 		go work()
@@ -363,18 +407,22 @@ func (s *Server) beginNotebookRun(ctx context.Context, user *store.User, n *stor
 
 // cellGrants are the connections one cell runs on.
 type cellGrants struct {
+	// src is nil for a cell that only uses the rows of other cells.
 	src         *store.Grant
 	srcPassword string
-	// dst and dstPassword are set for transfer cells.
+	// dst and dstPassword are set for transfer and HTTP sink cells.
 	dst         *store.Grant
 	dstPassword string
 }
 
 // needsConfirmation reports whether a cell writes to a production database
 // and so runs only with the user's confirmation of the exact SQL. Transfers
-// only read their source, and never write to production targets.
+// only read their source, so their target counts.
 func needsConfirmation(c notebook.Cell, g cellGrants) bool {
-	return c.Write && c.Transfer == nil && g.src.Connection.Production
+	if c.Sink != nil || c.Transfer != nil {
+		return g.dst.Connection.Production
+	}
+	return c.Write && g.src != nil && g.src.Connection.Production
 }
 
 // changesEveryRow reports a write cell that may have an UPDATE or DELETE
@@ -388,7 +436,7 @@ func changesEveryRow(c notebook.Cell, g cellGrants) bool {
 		return c.Transfer.Wipe
 	}
 
-	if !c.Write {
+	if !c.Write || c.Sink != nil || c.Program != nil {
 		return false
 	}
 
@@ -409,6 +457,40 @@ func mayChangeEveryRow(sql string) bool {
 	return strings.Contains(upper, "UPDATE") || strings.Contains(upper, "DELETE")
 }
 
+// unattendedMayWrite reports a run nobody can confirm, by a schedule or a
+// published endpoint, that writes to a connection whose admin allows it.
+func unattendedMayWrite(c notebook.Cell, g cellGrants, p runPolicy) bool {
+	option := "allow_scheduled"
+	if !p.scheduled {
+		if p.source != "endpoint" {
+			return false
+		}
+		option = "allow_endpoints"
+	}
+	target := writeTarget(c, g)
+	return target != nil && target.Connection.Options[option] == "true"
+}
+
+// writeTarget is the connection a writing cell writes to.
+func writeTarget(c notebook.Cell, g cellGrants) *store.Grant {
+	if c.Sink != nil || c.Transfer != nil {
+		return g.dst
+	}
+	return g.src
+}
+
+// mayEveryRow reports a run that may change every row of a table unasked.
+// Schedules have a permission of their own for it; for endpoints it comes
+// with that of the connection.
+func mayEveryRow(c notebook.Cell, g cellGrants, p runPolicy) bool {
+	return p.allowEveryRow || p.source == "endpoint" && unattendedMayWrite(c, g, p)
+}
+
+// asksFirst reports a production write that this run may not do unasked.
+func asksFirst(c notebook.Cell, g cellGrants, p runPolicy) bool {
+	return needsConfirmation(c, g) && !p.allowWrites && !unattendedMayWrite(c, g, p)
+}
+
 // cellAccess checks one cell against the user's grants and the run policy,
 // before a run and again before the cell runs. A preview renders write
 // cells without running them, so it needs neither write access nor a
@@ -416,34 +498,25 @@ func mayChangeEveryRow(sql string) bool {
 func (s *Server) cellAccess(ctx context.Context, user *store.User, c notebook.Cell, p runPolicy, preview bool) (cellGrants, error) {
 	var g cellGrants
 	var err error
-	if p.caller != nil && p.caller.scope != "" && (p.caller.scope != c.ConnectionID || c.Transfer != nil && p.caller.scope != c.Transfer.ConnectionID) {
+	if p.caller != nil && p.caller.scope != "" && slices.ContainsFunc(c.Connections(), func(id string) bool { return id != p.caller.scope }) {
 		return g, refuse(http.StatusForbidden, "notebook uses a connection outside this token's scope")
 	}
-	if g.src, g.srcPassword, err = s.resolveNotebookGrant(ctx, user, c.ConnectionID); err != nil {
-		return g, refuse(http.StatusForbidden, "cell "+c.Path+": connection unavailable or database sign-in required")
+	if c.ConnectionID != "" {
+		if g.src, g.srcPassword, err = s.resolveNotebookGrant(ctx, user, c.ConnectionID); err != nil {
+			return g, refuse(http.StatusForbidden, "cell "+c.Path+": connection unavailable or database sign-in required")
+		}
+		if g.src.Connection.HideNotebooks {
+			return g, refuse(http.StatusForbidden, "cell "+c.Path+": connection is not available in notebooks")
+		}
+		if c.Write && c.Transfer == nil && c.Sink == nil && g.src.ReadOnly {
+			return g, refuse(http.StatusForbidden, "cell "+c.Path+": connection is read-only")
+		}
 	}
-	if g.src.Connection.HideNotebooks {
-		return g, refuse(http.StatusForbidden, "cell "+c.Path+": connection is not available in notebooks")
-	}
-	if c.Write && c.Transfer == nil && g.src.ReadOnly {
-		return g, refuse(http.StatusForbidden, "cell "+c.Path+": connection is read-only")
-	}
-	if c.Write && p.readOnly && !preview {
-		return g, refuse(http.StatusForbidden, "cell "+c.Path+" writes, and this run may only read")
-	}
-	if p.noProductionWrites && needsConfirmation(c, g) && !preview {
-		return g, refuse(http.StatusForbidden, "cell "+c.Path+" writes to a production database, which needs a confirmation this caller cannot give")
-	}
-	// A template is checked once rendered, when the cell runs; it stops
-	// there unconfirmed.
-	if p.noProductionWrites && !c.Template && changesEveryRow(c, g) && !preview {
-		return g, refuse(http.StatusForbidden, "cell "+c.Path+" has an UPDATE or DELETE without WHERE, which needs a confirmation this caller cannot give")
-	}
-	// The user's agent policy holds for every bearer token, on published
-	// endpoints as on MCP.
-	if p.caller != nil {
-		if err := s.mcpCellAccess(ctx, p.caller, c, g.src, false); err != nil {
-			return g, err
+	if c.Sink != nil {
+		// A preview sends nothing, so it needs no write access.
+		g.dst, g.dstPassword, err = s.resolveNotebookGrant(ctx, user, c.Sink.ConnectionID)
+		if err != nil || g.dst.Connection.HideNotebooks || g.dst.ReadOnly && !preview {
+			return g, refuse(http.StatusForbidden, "cell "+c.Path+": HTTP target unavailable or read-only")
 		}
 	}
 	if c.Transfer != nil {
@@ -451,15 +524,41 @@ func (s *Server) cellAccess(ctx context.Context, user *store.User, c notebook.Ce
 		if err != nil || g.dst.ReadOnly || g.dst.Connection.HideNotebooks {
 			return g, refuse(http.StatusForbidden, "cell "+c.Path+": transfer target unavailable or read-only")
 		}
-		if p.caller != nil {
-			if err := s.mcpCellAccess(ctx, p.caller, c, g.dst, true); err != nil {
+	}
+	if c.Write && p.readOnly && !preview {
+		return g, refuse(http.StatusForbidden, "cell "+c.Path+" writes, and this run may only read")
+	}
+	if p.noProductionWrites && asksFirst(c, g, p) && !preview {
+		if p.scheduled {
+			return g, refuse(http.StatusForbidden, "cell "+c.Path+" writes to a production connection, where an administrator has not allowed schedules to write")
+		}
+		if p.source == "endpoint" {
+			return g, refuse(http.StatusForbidden, "cell "+c.Path+" writes to a production connection, where an administrator has not allowed published endpoints to write")
+		}
+		return g, refuse(http.StatusForbidden, "cell "+c.Path+" writes to a production database, which needs a confirmation this caller cannot give")
+	}
+	// A template is checked once rendered, when the cell runs; it stops
+	// there unconfirmed.
+	if p.noProductionWrites && !mayEveryRow(c, g, p) && !c.Template && changesEveryRow(c, g) && !preview {
+		return g, refuse(http.StatusForbidden, "cell "+c.Path+" has an UPDATE or DELETE without WHERE, which needs a confirmation this caller cannot give")
+	}
+	// The user's agent policy holds for every bearer token, on published
+	// endpoints as on MCP.
+	if p.caller != nil {
+		if g.src != nil {
+			if err := s.mcpCellAccess(ctx, p.caller, c, g.src, false); err != nil {
 				return g, err
 			}
 		}
-		// An unattended transfer never accepts a blanket production flag.
-		// Production transfer approval belongs to the existing transfer UI.
-		if g.dst.Connection.Production {
-			return g, refuse(http.StatusForbidden, "cell "+c.Path+": use the connection transfer tool for production targets")
+		if c.Sink != nil {
+			if err := s.mcpCellAccess(ctx, p.caller, c, g.dst, !preview); err != nil {
+				return g, err
+			}
+		}
+		if c.Transfer != nil {
+			if err := s.mcpCellAccess(ctx, p.caller, c, g.dst, true); err != nil {
+				return g, err
+			}
 		}
 	}
 	return g, nil
@@ -481,7 +580,7 @@ func (s *Server) mcpCellAccess(ctx context.Context, caller *mcpCaller, c noteboo
 		err = mcpAllows(mode, g, "")
 	case target && !mode.AtLeast(store.MCPWrite):
 		err = mcpAllows(store.MCPRead, g, "")
-	case !target && c.Write && c.Transfer == nil:
+	case !target && c.Write && c.Transfer == nil && c.Sink == nil:
 		err = mcpAllows(mode, g, c.SQL)
 	}
 	if err != nil {
@@ -542,7 +641,11 @@ func (s *Server) notebookRunAction(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	writeJSON(w, http.StatusOK, run)
+	writeJSON(w, http.StatusOK, struct {
+		*store.NotebookRun
+		Errors []runError `json:"errors,omitempty"`
+		Output []runPrint `json:"output,omitempty"`
+	}{run, s.runErrors(r.Context(), run.ID), s.runOutput(r.Context(), run.ID)})
 }
 
 func (s *Server) maintainNotebookRuns(ctx context.Context) {

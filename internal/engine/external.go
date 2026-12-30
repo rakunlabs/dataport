@@ -22,6 +22,8 @@ const (
 	KindVector   = "vector"
 	KindDocument = "document"
 	KindKeyValue = "keyvalue"
+	// KindHTTP is a REST API, which only notebook cells use.
+	KindHTTP = "http"
 )
 
 // External describes a database type served outside the engine.

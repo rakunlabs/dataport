@@ -91,7 +91,7 @@ func TestMCPNotebooks(t *testing.T) {
 		names[tool.Name] = true
 	}
 
-	for _, want := range []string{"list_notebooks", "get_notebook", "run_notebook", "notebook_runs", "cancel_notebook_run", "save_notebook", "publish_notebook", "share_notebook", "delete_notebook"} {
+	for _, want := range []string{"list_notebooks", "get_notebook", "run_notebook", "notebook_runs", "cancel_notebook_run", "save_notebook", "publish_notebook", "share_notebook", "delete_notebook", "list_notebook_schedules", "save_notebook_schedule", "delete_notebook_schedule", "run_notebook_schedule", "notebook_schedule_mail", "notebook_state"} {
 		if !names[mcpToolPrefix+want] {
 			t.Errorf("missing tool %s", want)
 		}
@@ -240,7 +240,8 @@ func TestMCPNotebooks(t *testing.T) {
 	tools, _ = ro.ListTools(ctx, nil)
 	for _, tool := range tools.Tools {
 		switch tool.Name {
-		case mcpToolPrefix + "save_notebook", mcpToolPrefix + "publish_notebook", mcpToolPrefix + "share_notebook", mcpToolPrefix + "delete_notebook":
+		case mcpToolPrefix + "save_notebook", mcpToolPrefix + "publish_notebook", mcpToolPrefix + "share_notebook", mcpToolPrefix + "delete_notebook",
+			mcpToolPrefix + "save_notebook_schedule", mcpToolPrefix + "delete_notebook_schedule", mcpToolPrefix + "run_notebook_schedule", mcpToolPrefix + "notebook_schedule_mail", mcpToolPrefix + "notebook_state":
 			t.Fatalf("read-only token has %s", tool.Name)
 		}
 	}

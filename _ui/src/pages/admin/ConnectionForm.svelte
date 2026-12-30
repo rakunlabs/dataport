@@ -103,8 +103,10 @@
   // Qdrant signs in with an API key alone and has no database to choose.
   // Qdrant and Pinecone sign in with an API key alone.
   const qdrant = $derived(form.db_type === 'qdrant' || form.db_type === 'pinecone');
+  // An HTTP API has a base URL, an account and the requests it allows.
+  const http = $derived(form.db_type === 'http');
   // Search engines have indices, not databases to choose.
-  const noDatabase = $derived(qdrant || form.db_type === 'elasticsearch' || form.db_type === 'opensearch');
+  const noDatabase = $derived(qdrant || http || form.db_type === 'elasticsearch' || form.db_type === 'opensearch');
   // Cloud services with a fixed address need no host.
   const hostOptional = $derived(!!driver?.host_optional);
   // These sign in with an account, or with an API key in the password alone.
@@ -166,7 +168,7 @@
   function choose() {
     // Options of another database type do not apply.
     if (form.db_type !== (from?.db_type ?? '')) form.options = {};
-    if (target === 'file' || personal) form.user_credentials = false;
+    if (target === 'file' || personal || http) form.user_credentials = false;
     step = 'details';
   }
   const colors = ['', '#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#a855f7', '#ec4899'];
@@ -289,14 +291,27 @@
             <p class="hint mt-1">{t('admin.conn.descriptorHint')}</p>
           </div>
         {:else}
-        <div class="col-span-4">
-          <label class="label" for="c-host">{t('admin.conn.host')}</label>
-          <input id="c-host" class="input font-mono" bind:value={form.host} required={!hostOptional} placeholder={form.db_type === 'dynamodb' ? t('admin.conn.dynamoHost') : hostOptional ? 'api.pinecone.io' : form.db_type === 'mongodb' ? 'db.internal  ·  mongodb+srv://cluster0.example.mongodb.net' : 'db.internal'} />
+        <div class={http ? 'col-span-6' : 'col-span-4'}>
+          <label class="label" for="c-host">{http ? t('admin.conn.httpBase') : t('admin.conn.host')}</label>
+          <input id="c-host" class="input font-mono" bind:value={form.host} required={!hostOptional} placeholder={http ? 'https://api.example.com' : form.db_type === 'dynamodb' ? t('admin.conn.dynamoHost') : hostOptional ? 'api.pinecone.io' : form.db_type === 'mongodb' ? 'db.internal  ·  mongodb+srv://cluster0.example.mongodb.net' : 'db.internal'} />
         </div>
+        {#if http}
+          <div class="col-span-6">
+            <label class="label" for="c-allow">{t('admin.conn.httpAllow')}</label>
+            <textarea id="c-allow" class="input min-h-20 p-2 font-mono text-xs" bind:value={form.options.allow} required spellcheck="false" placeholder={'POST /v1/hierarchies/*/bulk-import\nGET /v1/hierarchies/**'}></textarea>
+            <p class="hint mt-1">{t('admin.conn.httpAllowHint')}</p>
+          </div>
+          <div class="col-span-3">
+            <label class="label" for="c-authheader">{t('admin.conn.httpAuthHeader')} <span class="font-normal text-faint">{t('admin.conn.optional')}</span></label>
+            <input id="c-authheader" class="input font-mono" bind:value={form.options.auth_header} placeholder="X-Api-Key" />
+          </div>
+          <p class="hint col-span-3 self-end">{t('admin.conn.httpAuthHint')}</p>
+        {:else}
         <div class="col-span-2">
           <label class="label" for="c-port">{t('admin.conn.port')}</label>
           <input id="c-port" class="input font-mono" type="number" min="0" max="65535" bind:value={form.port} placeholder={String(driver?.default_port ?? '')} />
         </div>
+        {/if}
         {#if !noDatabase}
         <div class="col-span-2">
           <label class="label" for="c-db">{databaseLabel}</label>
@@ -385,7 +400,7 @@
           </select>
         </div>
       {/if}
-      {#if target !== 'file' && !personal}
+      {#if target !== 'file' && !personal && !http}
       <div class="col-span-6">
         <span class="label">{t('admin.conn.auth')}</span>
         <div class="grid grid-cols-2 gap-2">
@@ -489,6 +504,18 @@
           <input type="checkbox" class="mt-0.5 shrink-0" bind:checked={form.production} disabled={form.read_only} />
           {t('admin.conn.production')}
         </label>
+        {#if form.production}
+          <label class="flex min-h-6 items-start gap-2 py-0.5 text-sm leading-snug">
+            <input type="checkbox" class="mt-0.5 shrink-0" checked={form.options.allow_scheduled === 'true'} onchange={(e) => (form.options.allow_scheduled = e.currentTarget.checked ? 'true' : '')} />
+            {t('admin.conn.allowScheduled')}
+          </label>
+        {/if}
+        {#if !form.read_only && (form.production || !http)}
+          <label class="flex min-h-6 items-start gap-2 py-0.5 text-sm leading-snug">
+            <input type="checkbox" class="mt-0.5 shrink-0" checked={form.options.allow_endpoints === 'true'} onchange={(e) => (form.options.allow_endpoints = e.currentTarget.checked ? 'true' : '')} />
+            {t('admin.conn.allowEndpoints')}
+          </label>
+        {/if}
       </div>
       <div>
         <label class="label" for="c-rows">{t('admin.conn.maxRows')} <span class="font-normal text-faint">{t('admin.defaultHint')}</span></label>
@@ -527,6 +554,7 @@
         </label>
       </div>
       <p class="hint mt-1">{form.notebook_only ? t('admin.conn.notebookOnlyHint') : t('admin.conn.visibilityHint')}</p>
+      {#if !http}
       <label class="mt-2 flex min-h-6 items-start gap-2 py-0.5 text-sm leading-snug">
         <input type="checkbox" class="mt-0.5 shrink-0" bind:checked={form.allow_clone} />
         <span>
@@ -534,6 +562,7 @@
           <span class="block text-xs text-muted">{t('admin.conn.allowCloneHint')}</span>
         </span>
       </label>
+      {/if}
     </section>
 
     <details class="group rounded-md border border-line" bind:open={limitsOpen}>

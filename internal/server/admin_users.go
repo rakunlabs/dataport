@@ -19,6 +19,9 @@ type userRequest struct {
 	Role        string   `json:"role"`
 	Disabled    bool     `json:"disabled"`
 	GroupIDs    []string `json:"group_ids"`
+	// Service creates a user that cannot sign in, for schedules to run as.
+	// It is ignored when an existing user is changed.
+	Service bool `json:"service"`
 }
 
 func (req *userRequest) validate(creating bool) string {
@@ -36,6 +39,15 @@ func (req *userRequest) validate(creating bool) string {
 
 	if req.Role != store.RoleAdmin && req.Role != store.RoleUser {
 		return "role must be admin or user"
+	}
+
+	if req.Service {
+		// Without an email single sign-on cannot link an account to it.
+		if req.Role != store.RoleUser || req.Password != "" || req.Email != "" {
+			return "a service user has the user role and no password or email"
+		}
+
+		return ""
 	}
 
 	if creating || req.Password != "" {
@@ -70,6 +82,10 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Service {
+		req.Password = auth.RandomPassword()
+	}
+
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
 		writeStoreError(w, err)
@@ -79,7 +95,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 
 	u := &store.User{
 		Username: req.Username, DisplayName: req.DisplayName, Email: req.Email, PasswordHash: hash,
-		Role: req.Role, Disabled: req.Disabled, GroupIDs: req.GroupIDs,
+		Role: req.Role, Disabled: req.Disabled, GroupIDs: req.GroupIDs, Service: req.Service,
 	}
 
 	if err := s.store.CreateUser(r.Context(), u); err != nil {
@@ -97,18 +113,20 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if msg := req.validate(false); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-
-		return
-	}
-
 	ctx := r.Context()
 	id := r.PathValue("id")
 
 	existing, err := s.store.GetUser(ctx, id)
 	if err != nil {
 		writeStoreError(w, err)
+
+		return
+	}
+
+	req.Service = existing.Service
+
+	if msg := req.validate(false); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 
 		return
 	}
@@ -137,7 +155,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 
 	u := &store.User{
 		ID: id, Username: req.Username, DisplayName: req.DisplayName, Email: req.Email,
-		Role: req.Role, Disabled: req.Disabled, GroupIDs: req.GroupIDs,
+		Role: req.Role, Disabled: req.Disabled, GroupIDs: req.GroupIDs, Service: req.Service,
 	}
 
 	if req.Password != "" {

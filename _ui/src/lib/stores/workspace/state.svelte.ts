@@ -170,7 +170,7 @@ export function connection(id: string): ConnectionView | undefined {
 // Connections an admin keeps out of the workspace lists, such as
 // notebook-only ones, still open in notebooks.
 export function workspaceConnections(): ConnectionView[] {
-  return ws.connections.filter((c) => !c.hide_workspace && !c.notebook_only);
+  return ws.connections.filter((c) => !c.hide_workspace && !c.notebook_only && c.kind !== 'http');
 }
 
 // isVector tells a vector database, which opens collections instead of SQL.
@@ -222,6 +222,11 @@ export function sqlConnections(): ConnectionView[] {
 
 export function notebookConnections(): ConnectionView[] {
   return ws.connections.filter((c) => !c.hide_notebooks && isSQL(c));
+}
+
+// httpConnections are the HTTP APIs notebook cells read from and send to.
+export function httpConnections(): ConnectionView[] {
+  return ws.connections.filter((c) => !c.hide_notebooks && c.kind === 'http');
 }
 
 export function mcpConnections(): ConnectionView[] {
