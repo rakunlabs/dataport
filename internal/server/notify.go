@@ -434,7 +434,7 @@ func (s *Server) sendNightmail(ctx context.Context, cfg notificationConfig, m ma
 	headers := func(step string) map[string]string {
 		return map[string]string{"Authorization": "Bearer " + key, "Idempotency-Key": "dataport-" + id + "-" + step}
 	}
-	body := map[string]any{"from": cfg.From, "to": m.to, "kind": "transactional", "subject": m.subject}
+	body := map[string]any{"from": cfg.From, "to": m.to, "kind": "transactional", "subject": m.subject, "autoSubmitted": "auto-generated"}
 	note := func(missing string) {
 		if m.text != "" {
 			body["text"] = m.text + missing

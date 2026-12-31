@@ -419,6 +419,10 @@ func TestNotifyByNightmailAndSMTP(t *testing.T) {
 	if len(calls[2].body["to"].([]any)) != 2 || calls[2].body["attachments"].([]any)[0] != "file-1" || strings.ContainsAny(calls[2].body["subject"].(string), "\r\n") {
 		t.Fatalf("%+v", calls[2].body)
 	}
+	// Mail systems must not answer it, as over SMTP.
+	if calls[2].body["autoSubmitted"] != "auto-generated" {
+		t.Fatalf("%+v", calls[2].body)
+	}
 	// The saved key does not go to another server.
 	if w := scheduleHTTP(t, env, admin, "PUT", "", map[string]any{"mail": "nightmail", "from": "dp@example.com", "nightmail_url": "https://evil.example.com"}, env.srv.adminSetNotifications); w.Code != http.StatusBadRequest {
 		t.Fatal(w.Code, w.Body.String())
